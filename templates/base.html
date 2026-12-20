@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}FLP 构建平台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="{{ url_for('dashboard') }}">
+    <span class="brand-mark">FLP</span>
+    <span>构建平台</span>
+  </a>
+  {% if logged_in %}
+  <nav class="nav">
+    <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.endpoint == 'dashboard' }}">仪表盘</a>
+    <a href="{{ url_for('machines') }}" class="{{ 'active' if request.endpoint in ['machines', 'machine_new', 'machine_edit'] }}">机器</a>
+    <a href="{{ url_for('packages') }}" class="{{ 'active' if request.endpoint in ['packages', 'package_new', 'package_detail', 'package_edit'] }}">软件包</a>
+    <a href="{{ url_for('builds') }}" class="{{ 'active' if request.endpoint in ['builds', 'build_detail'] }}">构建记录</a>
+    <a href="{{ url_for('uploads') }}" class="{{ 'active' if request.endpoint == 'uploads' }}">源上传</a>
+  </nav>
+  <form class="logout-form" method="post" action="{{ url_for('logout') }}">
+    <button class="logout-button" type="submit">退出登录</button>
+  </form>
+  {% endif %}
+</header>
+
+<main class="container">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flash-list">
+        {% for category, message in messages %}
+          <div class="flash flash-{{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  构建产物默认保留 {{ retention_days }} 天 · 单用户内部工具，请勿直接暴露到公网
+</footer>
+{% block scripts %}{% endblock %}
+</body>
+</html>

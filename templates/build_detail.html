@@ -1,0 +1,217 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+
+{% block title %}构建 #{{ build.id }} · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>
+      构建 #{{ build.id }}
+      {{ status_badge(build.status) }}
+      <span class="mono" style="font-size:16px;font-weight:500">{{ build.package_name }} {{ build.package_version }}</span>
+    </h1>
+    <p class="page-sub">
+      {% if package %}
+        <a href="{{ url_for('package_detail', package_id=package.id) }}">{{ package.name }} 定义</a> ·
+      {% endif %}
+      {{ build.machine_name or '未知机器' }} · {{ build.package_arch }}
+    </p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('builds') }}">返回构建列表</a>
+    {% if build.status in ['queued', 'running'] %}
+      {% if build.cancel_requested %}
+        <span class="badge">取消中…</span>
+      {% else %}
+        <form class="inline-form" method="post" action="{{ url_for('build_cancel', build_id=build.id) }}">
+          <button class="btn btn-danger" type="submit">取消构建</button>
+        </form>
+      {% endif %}
+    {% else %}
+      <form class="inline-form" method="post" action="{{ url_for('build_retry', build_id=build.id) }}">
+        <button class="btn" type="submit">重试</button>
+      </form>
+      <form class="inline-form" method="post" action="{{ url_for('build_delete', build_id=build.id) }}"
+            onsubmit="return confirm('确定删除构建 #{{ build.id }} 的记录、平台产物和日志吗？');">
+        <button class="btn btn-danger" type="submit">删除记录</button>
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2>构建状态</h2>
+    <span class="badge" id="build-status-badge">{{ status_labels.get(build.status, build.status) }}</span>
+  </div>
+  <div class="card-body">
+    <div class="progress" id="build-progress" style="height:16px">
+      <span style="width: {{ build.progress }}%"></span>
+    </div>
+    <div class="meta-line">
+      <span id="build-progress-percent">{{ build.progress }}%</span> ·
+      <span id="build-progress-message">{{ build.progress_message or '' }}</span>
+    </div>
+    {% if build.error %}
+    <div class="flash flash-error" style="margin-top:14px">错误：{{ build.error }}</div>
+    {% endif %}
+    <dl class="kv" style="margin-top:16px">
+      <dt>创建时间</dt>
+      <dd>{{ build.created_at|datetimefmt }}</dd>
+      <dt>开始时间</dt>
+      <dd>{{ build.started_at|datetimefmt if build.started_at else '-' }}</dd>
+      <dt>完成时间</dt>
+      <dd>{{ build.finished_at|datetimefmt if build.finished_at else '-' }}</dd>
+      <dt>远端工作目录</dt>
+      <dd class="mono">{{ build.remote_workdir or '-' }}</dd>
+      <dt>保留构建机器产物</dt>
+      <dd>{{ '是（构建后不删除远端临时目录）' if build.keep_remote else '否（构建后删除远端临时目录）' }}</dd>
+      {% if build.retry_of %}
+      <dt>重试自</dt>
+      <dd><a href="{{ url_for('build_detail', build_id=build.retry_of) }}">构建 #{{ build.retry_of }}</a></dd>
+      {% endif %}
+    </dl>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>构建产物</h2></div>
+  <div class="card-body">
+    {% if build.status == 'success' %}
+      {% if artifact_exists %}
+        <div class="artifact-box">
+          <a class="btn btn-primary" href="{{ url_for('build_artifact', build_id=build.id) }}">下载 {{ build.artifact_name }}</a>
+          <span class="meta-line">{{ build.artifact_size|filesize }} · 保留至 {{ build.expires_at|datetimefmt }}</span>
+        </div>
+        <dl class="kv" style="margin-top:14px">
+          <dt>SHA-256</dt>
+          <dd class="mono">{{ build.artifact_sha256 }}</dd>
+          <dt>过期时间</dt>
+          <dd>{{ build.expires_at|datetimefmt }}（默认保留 {{ retention_days }} 天）</dd>
+        </dl>
+      {% else %}
+        <div class="flash flash-message">产物不存在或已超过 {{ retention_days }} 天保留期被清理。</div>
+      {% endif %}
+
+      {% if artifact_exists and source_machines %}
+      <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
+      <h3 style="margin-top:0">上传到源机器</h3>
+      <form method="post" action="{{ url_for('build_upload', build_id=build.id) }}" class="actions">
+        <select name="machine_id" required style="max-width:320px">
+          <option value="">选择源机器…</option>
+          {% for machine in source_machines %}
+          <option value="{{ machine.id }}">{{ machine.name }} ({{ machine.username }}@{{ machine.host }})</option>
+          {% endfor %}
+        </select>
+        <button class="btn btn-primary" type="submit">上传</button>
+        <span class="hint">通过 SFTP 上传到源机器目录，若配置了上传后命令会继续执行。</span>
+      </form>
+      {% elif artifact_exists %}
+      <div class="hint" style="margin-top:14px">
+        还没有源机器，请先 <a href="{{ url_for('machine_new', kind='source') }}">添加源机器</a> 才能上传。
+      </div>
+      {% endif %}
+    {% else %}
+      <div class="empty">构建成功后才能下载产物或上传到源机器。</div>
+    {% endif %}
+  </div>
+</div>
+
+{% if uploads %}
+<div class="card">
+  <div class="card-header"><h2>源上传记录</h2></div>
+  <div class="card-body flush table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>源机器</th>
+          <th>状态</th>
+          <th>远程路径</th>
+          <th>信息</th>
+          <th>完成时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for upload in uploads %}
+        <tr>
+          <td class="mono">#{{ upload.id }}</td>
+          <td>{{ upload.machine_name or '-' }}</td>
+          <td><span class="badge badge-{{ upload.status }}">{{ status_labels.get(upload.status, upload.status) }}</span></td>
+          <td class="mono">{{ upload.remote_path or '-' }}</td>
+          <td>{{ upload.message or '-' }}</td>
+          <td>{{ upload.finished_at|datetimefmt if upload.finished_at else '-' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
+<div class="card">
+  <div class="card-header"><h2>构建日志</h2></div>
+  <div class="card-body">
+    <pre class="log" id="build-log">{{ log_tail }}</pre>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const buildId = {{ build.id }};
+  const initialStatus = "{{ build.status }}";
+  const log = document.getElementById('build-log');
+  const progress = document.getElementById('build-progress');
+  const percent = document.getElementById('build-progress-percent');
+  const message = document.getElementById('build-progress-message');
+  const badge = document.getElementById('build-status-badge');
+
+  function scrollLogToBottom() {
+    if (log) log.scrollTop = log.scrollHeight;
+  }
+
+  function apply(data) {
+    if (progress) {
+      progress.querySelector('span').style.width = data.progress + '%';
+      progress.className = 'progress';
+      if (data.status === 'success' || data.status === 'failed') {
+        progress.classList.add(data.status);
+      }
+    }
+    if (percent) percent.textContent = data.progress + '%';
+    if (message) message.textContent = data.progress_message || '';
+    if (badge) {
+      badge.textContent = data.status_label || data.status;
+      badge.className = 'badge badge-' + data.status;
+    }
+    if (log && data.log_tail !== undefined && data.log_tail !== null) {
+      log.textContent = data.log_tail;
+      scrollLogToBottom();
+    }
+  }
+
+  if (initialStatus === 'queued' || initialStatus === 'running') {
+    async function poll() {
+      try {
+        const response = await fetch('/api/builds/' + buildId + '?_=' + Date.now(), {cache: 'no-store'});
+        if (!response.ok) throw new Error('HTTP ' + response.status);
+        const data = await response.json();
+        apply(data);
+        if (data.status === 'success' || data.status === 'failed' || data.status === 'cancelled') {
+          setTimeout(function () { window.location.reload(); }, 700);
+          return;
+        }
+        setTimeout(poll, 1000);
+      } catch (error) {
+        setTimeout(poll, 2000);
+      }
+    }
+    poll();
+  }
+  scrollLogToBottom();
+})();
+</script>
+{% endblock %}

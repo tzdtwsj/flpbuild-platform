@@ -1,0 +1,215 @@
+{% extends "base.html" %}
+
+{% block title %}{{ '添加' if mode == 'new' else '编辑' }}软件包 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ '添加' if mode == 'new' else '编辑' }}软件包定义</h1>
+    <p class="page-sub">这些参数会生成远程构建用的 spec.json，构建时上传到目标机器。</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('packages') }}">返回软件包列表</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>从 PKGMETA 填充</h2></div>
+  <div class="card-body">
+    <div class="field">
+      <label for="pkgmeta-file">上传 PKGMETA（pkgbuilder 构建配置）</label>
+      <input id="pkgmeta-file" type="file" accept=".py,text/plain">
+      <div class="hint">
+        平台只解析其中的字面量赋值，不会执行 Python 代码。支持 NAME、VERSION、ARCH、DEPEND、BREAK、
+        SOURCE、PREPARE、BUILD、DESCRIPTION、LICENSE、BUILDER、HOMEPAGE、SRCDIR、DISTDIR。
+        解析后会自动填入下方表单，提交前可继续修改。
+      </div>
+      <div id="pkgmeta-status" class="hint"></div>
+    </div>
+  </div>
+</div>
+
+<form method="post">
+  <div class="card">
+    <div class="card-header"><h2>基本信息</h2></div>
+    <div class="card-body">
+      <div class="form-row">
+        <div class="field">
+          <label for="name">软件包名称</label>
+          <input id="name" type="text" name="name" value="{{ values.get('name', '') }}" required placeholder="例如：hello">
+          <div class="hint">字母、数字以及 + . _ -，用于生成文件名。</div>
+        </div>
+        <div class="field">
+          <label for="version">版本</label>
+          <input id="version" type="text" name="version" value="{{ values.get('version', '') }}" required placeholder="例如：1.0.0">
+        </div>
+        <div class="field">
+          <label for="arch">架构</label>
+          <input id="arch" type="text" name="arch" value="{{ values.get('arch', 'x86_64') }}" required>
+        </div>
+      </div>
+      <div class="field">
+        <label for="description">描述</label>
+        <input id="description" type="text" name="description" value="{{ values.get('description', '') }}">
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="license">许可证</label>
+          <input id="license" type="text" name="license" value="{{ values.get('license', '') }}" placeholder="例如：MIT">
+        </div>
+        <div class="field">
+          <label for="builder">构建者</label>
+          <input id="builder" type="text" name="builder" value="{{ values.get('builder', '') }}">
+        </div>
+        <div class="field">
+          <label for="homepage">主页</label>
+          <input id="homepage" type="text" name="homepage" value="{{ values.get('homepage', '') }}">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>依赖与冲突</h2></div>
+    <div class="card-body">
+      <div class="form-row">
+        <div class="field">
+          <label for="depends_json">依赖（JSON 对象）</label>
+          <textarea id="depends_json" name="depends_json" class="code" rows="5"
+                    placeholder='{"libfoo": ">=1.0.0", "bar": ""}'>{{ values.get('depends_json', '{}') }}</textarea>
+          <div class="hint">空字符串表示不限制版本。</div>
+        </div>
+        <div class="field">
+          <label for="breaks_json">冲突（JSON 对象）</label>
+          <textarea id="breaks_json" name="breaks_json" class="code" rows="5"
+                    placeholder='{"oldpkg": "<2.0.0"}'>{{ values.get('breaks_json', '{}') }}</textarea>
+          <div class="hint">空字符串表示与该软件包所有版本冲突。</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>源码与构建</h2></div>
+    <div class="card-body">
+      <div class="hint" style="margin-bottom:14px">
+        PREPARE 和 BUILD 各自使用独立的持久 shell：PREPARE 中 <code>export</code> 的变量和
+        <code>cd</code> 的目录只对 PREPARE 后续命令生效，不会带入 BUILD。内置变量：
+        <code>$BUILD_DIR</code>、<code>$SRC_DIR</code>、<code>$DIST_DIR</code>、
+        <code>$PACKAGE_NAME</code>、<code>$PACKAGE_VERSION</code>、<code>$PACKAGE_ARCH</code>。
+      </div>
+      <div class="field">
+        <label for="sources_text">源码列表（每行一个）</label>
+        <textarea id="sources_text" name="sources_text" class="code" rows="5"
+                  placeholder="git+https://codeberg.org/user/project&#10;https://example.com/project-1.0.tar.gz&#10;/path/on/build/machine/src">{{ values.get('sources_text', '') }}</textarea>
+        <div class="hint">支持 <code>git+URL</code>、<code>http(s)://</code>、构建机器上的本地路径。tar/zip 会自动解压到 src 目录。</div>
+      </div>
+      <div class="field">
+        <label for="prepare_text">PREPARE 命令（每行一条）</label>
+        <textarea id="prepare_text" name="prepare_text" class="code" rows="4"
+                  placeholder="cp main.py src&#10;patch -p1 &lt; fix.patch">{{ values.get('prepare_text', '') }}</textarea>
+        <div class="hint">在工作目录执行，可使用原样 shell 语法。</div>
+      </div>
+      <div class="field">
+        <label for="build_text">BUILD 命令（每行一条）</label>
+        <textarea id="build_text" name="build_text" class="code" rows="5"
+                  placeholder="make&#10;mkdir -p ../dist/usr/bin&#10;cp hello ../dist/usr/bin/">{{ values.get('build_text', '') }}</textarea>
+        <div class="hint">在 src 目录内执行。构建产物应写入 dist 目录（相对工作目录路径为 <code>../dist</code>）。</div>
+      </div>
+      <div class="form-row">
+        <div class="field">
+          <label for="src_dir">源码目录名（SRCDIR）</label>
+          <input id="src_dir" type="text" name="src_dir" value="{{ values.get('src_dir', 'src') }}">
+        </div>
+        <div class="field">
+          <label for="dist_dir">产物目录名（DISTDIR）</label>
+          <input id="dist_dir" type="text" name="dist_dir" value="{{ values.get('dist_dir', 'dist') }}">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>生命周期脚本与 prevent_file（可选）</h2></div>
+    <div class="card-body">
+      <div class="field">
+        <label for="prevent_file_text">prevent_file 列表（每行一个路径）</label>
+        <textarea id="prevent_file_text" name="prevent_file_text" class="code" rows="4"
+                  placeholder="/etc/hello/hello.conf&#10;/etc/hello/extra.conf">{{ values.get('prevent_file_text', '') }}</textarea>
+        <div class="hint">
+          这些文件在 fmpm remove 时保留，在 fmpm purge 时删除，常用于配置文件。每行一个路径。
+        </div>
+      </div>
+      <div class="hint" style="margin-bottom:12px">
+        下面的脚本会作为同名脚本放进 .flp 包，由 fmpm 在安装、卸载、升级时执行。留空表示不包含。
+      </div>
+      {% for hook_name in hook_names %}
+      <details>
+        <summary>{{ hook_name }}</summary>
+        <div class="details-body">
+          <textarea id="hook_{{ hook_name }}" name="hook_{{ hook_name }}" class="code" rows="4"
+                    placeholder="#!/bin/sh&#10;exit 0">{{ hooks.get(hook_name, '') }}</textarea>
+        </div>
+      </details>
+      {% endfor %}
+    </div>
+  </div>
+
+  <div class="actions">
+    <button class="btn btn-primary" type="submit">{{ '添加软件包' if mode == 'new' else '保存修改' }}</button>
+    <a class="btn" href="{{ url_for('packages') }}">取消</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  const fileInput = document.getElementById('pkgmeta-file');
+  const status = document.getElementById('pkgmeta-status');
+  const fields = [
+    'name', 'version', 'arch', 'description', 'license', 'builder', 'homepage',
+    'depends_json', 'breaks_json', 'sources_text', 'prepare_text', 'build_text',
+    'prevent_file_text', 'src_dir', 'dist_dir'
+  ];
+  const hookFields = {{ hook_names|tojson }};
+  for (const hookName of hookFields) fields.push('hook_' + hookName);
+  if (!fileInput) return;
+  fileInput.addEventListener('change', function () {
+    const file = fileInput.files && fileInput.files[0];
+    if (!file) return;
+    status.style.color = '';
+    status.textContent = '正在解析 ' + file.name + ' …';
+    const formData = new FormData();
+    formData.append('pkgmeta', file);
+    fetch("{{ url_for('api_parse_pkgmeta') }}", { method: 'POST', body: formData })
+      .then(async function (response) {
+        let data;
+        try { data = await response.json(); }
+        catch (e) { data = { ok: false, error: '服务器返回无效响应（HTTP ' + response.status + '）' }; }
+        return data;
+      })
+      .then(function (data) {
+        if (!data.ok) {
+          status.style.color = 'var(--danger)';
+          status.textContent = '解析失败: ' + (data.error || '未知错误');
+          return;
+        }
+        const values = data.values || {};
+        for (const key of fields) {
+          if (!(key in values)) continue;
+          const element = document.getElementById(key);
+          if (element) element.value = values[key];
+        }
+        const filled = Object.keys(values);
+        status.style.color = 'var(--success)';
+        status.textContent = '已填充 ' + filled.length + ' 个字段：' + filled.join(', ') + '。请检查后再提交。';
+      })
+      .catch(function (error) {
+        status.style.color = 'var(--danger)';
+        status.textContent = '解析失败: ' + error;
+      });
+  });
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}登录 · FLP 构建平台{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="card auth-card">
+    <div class="card-header"><h2>登录</h2></div>
+    <div class="card-body">
+      <p class="page-sub">该平台使用单密码登录，不需要用户名。</p>
+      <form method="post" style="margin-top:16px">
+        <div class="field">
+          <label for="password">密码</label>
+          <input id="password" type="password" name="password" autocomplete="current-password" required autofocus>
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:100%">登录</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

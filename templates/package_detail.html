@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+
+{% block title %}{{ package.name }} · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ package.name }} <span class="mono">/ {{ package.version }}</span></h1>
+    <p class="page-sub">{{ package.arch }} · {{ package.description or '没有描述' }}</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('packages') }}">返回列表</a>
+    <a class="btn" href="{{ url_for('package_pkgmeta', package_id=package.id) }}">下载 PKGMETA</a>
+    <a class="btn" href="{{ url_for('package_edit', package_id=package.id) }}">编辑</a>
+    <form class="inline-form" method="post" action="{{ url_for('package_delete', package_id=package.id) }}"
+          onsubmit="return confirm('确定删除软件包定义 {{ package.name }} {{ package.version }} 吗？历史构建记录会保留。');">
+      <button class="btn btn-danger" type="submit">删除定义</button>
+    </form>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>立即构建</h2></div>
+  <div class="card-body">
+    {% if build_machines %}
+    <form method="post" action="{{ url_for('package_build', package_id=package.id) }}" class="actions">
+      <select name="machine_id" required style="max-width:320px">
+        <option value="">选择构建机器…</option>
+        {% for machine in build_machines %}
+        <option value="{{ machine.id }}">{{ machine.name }} ({{ machine.username }}@{{ machine.host }})</option>
+        {% endfor %}
+      </select>
+      <button class="btn btn-primary" type="submit">开始构建</button>
+      <label style="font-weight:400;margin:0;display:inline-flex;align-items:center;gap:6px">
+        <input type="checkbox" name="keep_remote" value="1"> 构建完成后不删除产物
+      </label>
+      <span class="hint">将在机器的 <code>{{ build_machines[0].remote_dir }}</code> 下创建临时文件夹并立即执行；默认成功后删除远端临时目录。</span>
+    </form>
+    {% else %}
+    <div class="empty">
+      还没有构建机器，请先 <a href="{{ url_for('machine_new', kind='build') }}">添加构建机器</a>。
+    </div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header"><h2>构建参数</h2></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>依赖 depends</dt>
+      <dd><pre class="code">{{ package.depends_json|prettyjson }}</pre></dd>
+      <dt>冲突 breaks</dt>
+      <dd><pre class="code">{{ package.breaks_json|prettyjson }}</pre></dd>
+      <dt>源码 SOURCE</dt>
+      <dd><pre class="code">{{ package.sources_text or '（空）' }}</pre></dd>
+      <dt>PREPARE</dt>
+      <dd><pre class="code">{{ package.prepare_text or '（空）' }}</pre></dd>
+      <dt>BUILD</dt>
+      <dd><pre class="code">{{ package.build_text or '（空）' }}</pre></dd>
+      <dt>prevent_file</dt>
+      <dd><pre class="code">{{ package.prevent_file_text or '（空）' }}</pre></dd>
+      <dt>SRCDIR / DISTDIR</dt>
+      <dd class="mono">{{ package.src_dir }} / {{ package.dist_dir }}</dd>
+      <dt>构建者 / 许可证</dt>
+      <dd>{{ package.builder or '-' }} / {{ package.license or '-' }}</dd>
+      <dt>主页</dt>
+      <dd>{{ package.homepage or '-' }}</dd>
+      <dt>创建 / 更新</dt>
+      <dd>{{ package.created_at|datetimefmt }} / {{ package.updated_at|datetimefmt if package.updated_at else '-' }}</dd>
+    </dl>
+
+    {% if hooks %}
+    <h3 style="margin-top:22px">生命周期脚本</h3>
+    {% for hook_name, content in hooks.items() %}
+    <details>
+      <summary>{{ hook_name }}</summary>
+      <div class="details-body">
+        <pre class="code">{{ content }}</pre>
+      </div>
+    </details>
+    {% endfor %}
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2>构建历史</h2>
+  </div>
+  <div class="card-body flush table-wrap">
+    {% if builds %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>构建机器</th>
+          <th>状态</th>
+          <th>进度</th>
+          <th>创建时间</th>
+          <th>完成时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for build in builds %}
+        <tr>
+          <td><a href="{{ url_for('build_detail', build_id=build.id) }}" class="mono">#{{ build.id }}</a></td>
+          <td>{{ build.machine_name or '-' }}</td>
+          <td>{{ status_badge(build.status) }}</td>
+          <td class="mono">{{ build.progress }}%</td>
+          <td>{{ build.created_at|datetimefmt }}</td>
+          <td>{{ build.finished_at|datetimefmt if build.finished_at else '-' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有构建记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

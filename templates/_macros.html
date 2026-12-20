@@ -1,0 +1,7 @@
+{% macro status_badge(status) -%}
+<span class="badge badge-{{ status }}">{{ status_labels.get(status, status) }}</span>
+{%- endmacro %}
+
+{% macro build_link(build) -%}
+<a href="{{ url_for('build_detail', build_id=build.id) }}">#{{ build.id }} {{ build.package_name }} {{ build.package_version }}</a>
+{%- endmacro %}

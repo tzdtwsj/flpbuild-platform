@@ -1,0 +1,156 @@
+{% extends "base.html" %}
+
+{% block title %}{{ '添加' if mode == 'new' else '编辑' }}机器 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ '添加' if mode == 'new' else '编辑' }}机器</h1>
+    <p class="page-sub">
+      通过 SSH/SFTP 连接。
+      {% if mode == 'edit' %}凭据留空表示保持当前凭据；认证方式可切换。{% endif %}
+    </p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('machines') }}">返回机器列表</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body">
+    <form method="post">
+      <input type="hidden" name="kind" value="{{ values.get('kind', default_kind) }}">
+
+      <div class="field-block">
+        <label>机器类型</label>
+        <span class="badge badge-{{ values.get('kind', default_kind) }}">
+          {{ '构建机器' if values.get('kind', default_kind) == 'build' else '源机器' }}
+        </span>
+        <div class="hint">如需切换类型，请返回机器列表重新选择添加类型。</div>
+      </div>
+
+      <div class="form-row">
+        <div class="field">
+          <label for="name">名称</label>
+          <input id="name" type="text" name="name" value="{{ values.get('name', '') }}" required placeholder="例如：builder-01">
+        </div>
+        <div class="field">
+          <label for="host">主机地址</label>
+          <input id="host" type="text" name="host" value="{{ values.get('host', '') }}" required placeholder="IP 或域名">
+        </div>
+        <div class="field">
+          <label for="port">SSH 端口</label>
+          <input id="port" type="number" name="port" min="1" max="65535" value="{{ values.get('port', 22) }}">
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="field">
+          <label for="username">用户名</label>
+          <input id="username" type="text" name="username" value="{{ values.get('username', 'root') }}" required>
+        </div>
+        <div class="field">
+          <label for="remote_dir">远端工作/上传目录</label>
+          <input id="remote_dir" type="text" name="remote_dir" value="{{ values.get('remote_dir', '~/flpbuild') }}" required>
+          {% if values.get('kind', default_kind) == 'source' %}
+          <div class="hint">源机器根目录，平台会在此目录下维护 <code>packages/&lt;源名称&gt;/&lt;架构&gt;/</code>。</div>
+          {% else %}
+          <div class="hint">构建机器会在此目录下创建临时文件夹并上传 pkgbuilder。</div>
+          {% endif %}
+        </div>
+      </div>
+
+      {% if values.get('kind', default_kind) == 'source' %}
+      <div class="field">
+        <label for="source_name">源名称（套件名）</label>
+        <input id="source_name" type="text" name="source_name" value="{{ values.get('source_name', 'main') }}" required>
+        <div class="hint">远端目录结构为 <code>源根目录/packages/源名称/架构/</code>；fmpm 的 sources.list 第二列应与此一致。</div>
+      </div>
+      <div class="field">
+        <label for="pgp_key">PGP 私钥（用于签名 Packages.xz）</label>
+        <textarea id="pgp_key" name="pgp_key" class="code" rows="7"
+                  placeholder="{{ '留空保持现有私钥' if mode == 'edit' and machine and machine.pgp_key_enc else '-----BEGIN PGP PRIVATE KEY BLOCK-----' }}"></textarea>
+        <div class="hint">源机器只通过 SFTP 接收文件，不会在源上运行任何程序；平台在本地更新并签名 <code>Packages.xz</code> 和 <code>Packages.xz.sig</code>。</div>
+      </div>
+      <div class="field">
+        <label for="pgp_passphrase">PGP 私钥口令（可选）</label>
+        <input id="pgp_passphrase" type="password" name="pgp_passphrase" value="" autocomplete="new-password"
+               placeholder="{{ '留空保持现有口令' if mode == 'edit' and machine and machine.pgp_key_enc else '如果私钥有口令' }}">
+      </div>
+      {% endif %}
+
+      {% if values.get('kind', default_kind) == 'build' %}
+      <div class="field">
+        <label for="python_min_version">Python 最低版本</label>
+        <input id="python_min_version" type="text" name="python_min_version" value="{{ values.get('python_min_version', '3.10') }}" required>
+      </div>
+      <div class="field">
+        <label for="python_modules">需要的 Python 模块（逗号或换行分隔，可选）</label>
+        <textarea id="python_modules" name="python_modules" class="code" rows="2"
+                  placeholder="requests&#10;tqdm">{{ values.get('python_modules', '') }}</textarea>
+      </div>
+      <div class="field">
+        <label for="system_commands">需要的系统命令（逗号或换行分隔，可选）</label>
+        <textarea id="system_commands" name="system_commands" class="code" rows="2"
+                  placeholder="git&#10;make">{{ values.get('system_commands', '') }}</textarea>
+        <div class="hint">每次构建前都会检查 python3、上面列出的模块和命令；平台会自行上传 <code>pkgbuilder.py</code>，不要求构建机器预装 pkgbuilder。</div>
+      </div>
+      {% endif %}
+
+      <div class="field">
+        <label>认证方式</label>
+        <div class="actions">
+          <label style="font-weight:400;margin:0">
+            <input type="radio" name="auth_method" value="password" {% if auth_method == 'password' %}checked{% endif %} onchange="toggleAuth()"> 密码
+          </label>
+          <label style="font-weight:400;margin:0">
+            <input type="radio" name="auth_method" value="key" {% if auth_method == 'key' %}checked{% endif %} onchange="toggleAuth()"> 私钥
+          </label>
+        </div>
+      </div>
+
+      <div id="password-fields">
+        <div class="field">
+          <label for="password">SSH 密码</label>
+          <input id="password" type="password" name="password" value="" autocomplete="new-password"
+                 placeholder="{{ '留空保持现有密码' if mode == 'edit' else '输入 SSH 密码' }}">
+          <div class="hint">密码会使用本机 Fernet 密钥加密后保存到 SQLite，不会在页面回显。</div>
+        </div>
+      </div>
+
+      <div id="key-fields">
+        <div class="field">
+          <label for="private_key">私钥内容（PEM/OpenSSH）</label>
+          <textarea id="private_key" name="private_key" class="code" rows="7"
+                    placeholder="{{ '留空保持现有私钥' if mode == 'edit' else '-----BEGIN OPENSSH PRIVATE KEY-----' }}"></textarea>
+        </div>
+        <div class="field">
+          <label for="passphrase">私钥口令（可选）</label>
+          <input id="passphrase" type="password" name="passphrase" value="" autocomplete="new-password"
+                 placeholder="{{ '留空保持现有口令' if mode == 'edit' else '如果私钥有口令' }}">
+        </div>
+      </div>
+
+      <div class="field">
+        <label for="notes">备注（可选）</label>
+        <textarea id="notes" name="notes" rows="2">{{ values.get('notes', '') }}</textarea>
+      </div>
+
+      <div class="actions">
+        <button class="btn btn-primary" type="submit">{{ '添加机器' if mode == 'new' else '保存修改' }}</button>
+        <a class="btn" href="{{ url_for('machines') }}">取消</a>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script>
+function toggleAuth() {
+  var method = document.querySelector('input[name="auth_method"]:checked');
+  var isKey = method && method.value === 'key';
+  document.getElementById('password-fields').style.display = isKey ? 'none' : '';
+  document.getElementById('key-fields').style.display = isKey ? '' : 'none';
+}
+toggleAuth();
+</script>
+{% endblock %}

@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}设置密码 · FLP 构建平台{% endblock %}
+{% block content %}
+<div class="auth-wrap">
+  <div class="card auth-card">
+    <div class="card-header"><h2>首次使用：设置登录密码</h2></div>
+    <div class="card-body">
+      <p class="page-sub">首次登录需要设置一个至少 8 位的密码。平台不设用户名。</p>
+      <form method="post" style="margin-top:16px">
+        <div class="field">
+          <label for="password">新密码</label>
+          <input id="password" type="password" name="password" minlength="8" autocomplete="new-password" required autofocus>
+        </div>
+        <div class="field">
+          <label for="confirm">确认密码</label>
+          <input id="confirm" type="password" name="confirm" minlength="8" autocomplete="new-password" required>
+        </div>
+        <button class="btn btn-primary" type="submit" style="width:100%">设置密码并登录</button>
+      </form>
+    </div>
+  </div>
+</div>
+{% endblock %}

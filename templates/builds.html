@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+
+{% block title %}构建记录 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>构建记录</h1>
+    <p class="page-sub">展示所有构建任务的状态、日志和产物。产物在成功完成后保留 {{ retention_days }} 天。</p>
+  </div>
+</div>
+
+<div class="tabs">
+  <a href="{{ url_for('builds') }}" class="{{ 'active' if not active_status }}">全部</a>
+  {% for key, label in status_labels.items() %}
+  <a href="{{ url_for('builds', status=key) }}" class="{{ 'active' if active_status == key }}">{{ label }}</a>
+  {% endfor %}
+</div>
+
+<div class="card">
+  <div class="card-body flush table-wrap">
+    {% if builds %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>软件包</th>
+          <th>构建机器</th>
+          <th>状态</th>
+          <th>进度</th>
+          <th>创建时间</th>
+          <th>产物</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for build in builds %}
+        <tr>
+          <td><a class="mono" href="{{ url_for('build_detail', build_id=build.id) }}">#{{ build.id }}</a></td>
+          <td>
+            <a href="{{ url_for('build_detail', build_id=build.id) }}">{{ build.package_name }} {{ build.package_version }}</a>
+            <div class="meta-line mono">{{ build.package_arch }}</div>
+          </td>
+          <td>{{ build.machine_name or '-' }}</td>
+          <td>{{ status_badge(build.status) }}</td>
+          <td style="min-width:130px">
+            <div class="progress" style="height:8px;margin:0">
+              <span style="width: {{ build.progress }}%"></span>
+            </div>
+            <div class="meta-line">{{ build.progress }}% · {{ build.progress_message or '' }}</div>
+          </td>
+          <td>{{ build.created_at|datetimefmt }}</td>
+          <td>
+            {% if build.artifact_deleted %}
+              <span class="meta-line">已过期清理</span>
+            {% elif build.artifact_name %}
+              <span class="mono">{{ build.artifact_name }}</span>
+            {% else %}
+              -
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有构建记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

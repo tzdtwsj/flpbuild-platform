@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge with context %}
+
+{% block title %}机器 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>机器</h1>
+    <p class="page-sub">构建机器用于执行远端构建，源机器用于接收生成的 .flp 文件（均通过 SSH/SFTP）。</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('machine_new', kind='build') }}">添加构建机器</a>
+    <a class="btn btn-primary" href="{{ url_for('machine_new', kind='source') }}">添加源机器</a>
+  </div>
+</div>
+
+<div class="tabs">
+  <a href="{{ url_for('machines') }}" class="{{ 'active' if not active_kind }}">全部</a>
+  <a href="{{ url_for('machines', kind='build') }}" class="{{ 'active' if active_kind == 'build' }}">构建机器</a>
+  <a href="{{ url_for('machines', kind='source') }}" class="{{ 'active' if active_kind == 'source' }}">源机器</a>
+</div>
+
+<div class="card">
+  <div class="card-body flush table-wrap">
+    {% if machines %}
+    <table>
+      <thead>
+        <tr>
+          <th>名称</th>
+          <th>类型</th>
+          <th>地址</th>
+          <th>登录用户</th>
+          <th>远端目录</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for machine in machines %}
+        <tr>
+          <td>
+            <strong>{{ machine.name }}</strong>
+            {% if machine.notes %}<div class="meta-line">{{ machine.notes }}</div>{% endif %}
+          </td>
+          <td><span class="badge badge-{{ machine.kind }}">{{ '构建' if machine.kind == 'build' else '源' }}</span></td>
+          <td class="mono">{{ machine.host }}:{{ machine.port }}</td>
+          <td class="mono">{{ machine.username }}</td>
+          <td class="mono">{{ machine.remote_dir }}</td>
+          <td>
+            <div class="actions">
+              <form class="inline-form" method="post" action="{{ url_for('machine_test', machine_id=machine.id) }}">
+                <button class="btn btn-sm" type="submit">测试连接 / 环境检查</button>
+              </form>
+              <a class="btn btn-sm" href="{{ url_for('machine_edit', machine_id=machine.id) }}">编辑</a>
+              <form class="inline-form" method="post" action="{{ url_for('machine_delete', machine_id=machine.id) }}"
+                    onsubmit="return confirm('确定删除机器 {{ machine.name }} 吗？');">
+                <button class="btn btn-sm btn-danger" type="submit">删除</button>
+              </form>
+            </div>
+            {% if machine.kind == 'source' %}
+              <div class="meta-line">源名称：<code>{{ machine.source_name }}</code> · PGP 私钥：{{ '已配置' if machine.pgp_key_enc else '未配置' }}</div>
+            {% else %}
+              <div class="meta-line">Python ≥ {{ machine.python_min_version }}{% if machine.python_modules %} · 模块：{{ machine.python_modules.splitlines()|join(', ') }}{% endif %}{% if machine.system_commands %} · 命令：{{ machine.system_commands.splitlines()|join(', ') }}{% endif %}</div>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有配置机器。点击右上角添加构建机器或源机器。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

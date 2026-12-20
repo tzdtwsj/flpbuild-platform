@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block title %}源上传 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>源上传记录</h1>
+    <p class="page-sub">构建产物通过 SFTP 上传到源机器的记录。</p>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body flush table-wrap">
+    {% if uploads %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>构建</th>
+          <th>源机器</th>
+          <th>状态</th>
+          <th>远程路径</th>
+          <th>信息</th>
+          <th>创建 / 完成</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for upload in uploads %}
+        <tr>
+          <td class="mono">#{{ upload.id }}</td>
+          <td><a href="{{ url_for('build_detail', build_id=upload.build_id) }}">构建 #{{ upload.build_id }}</a></td>
+          <td>{{ upload.machine_name or '-' }}</td>
+          <td><span class="badge badge-{{ upload.status }}">{{ status_labels.get(upload.status, upload.status) }}</span></td>
+          <td class="mono">{{ upload.remote_path or '-' }}</td>
+          <td>
+            {{ upload.message or '-' }}
+            {% if upload.log %}
+            <details style="margin-top:6px">
+              <summary style="padding:4px 0;font-size:12px;font-weight:400">查看日志</summary>
+              <div class="details-body" style="padding:8px">
+                <pre class="log" style="max-height:260px">{{ upload.log }}</pre>
+              </div>
+            </details>
+            {% endif %}
+          </td>
+          <td>
+            {{ upload.created_at|datetimefmt }}
+            <div class="meta-line">{{ upload.finished_at|datetimefmt if upload.finished_at else '进行中' }}</div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有源上传记录。在构建成功详情页可以选择源机器上传。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

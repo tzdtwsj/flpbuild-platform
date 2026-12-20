@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+
+{% block title %}软件包 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>软件包定义</h1>
+    <p class="page-sub">每个定义保存源码、PREPARE、BUILD 等构建参数，可反复分配给不同构建机器。</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn btn-primary" href="{{ url_for('package_new') }}">添加软件包</a>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-body flush table-wrap">
+    {% if packages %}
+    <table>
+      <thead>
+        <tr>
+          <th>名称</th>
+          <th>版本</th>
+          <th>架构</th>
+          <th>描述</th>
+          <th>源码</th>
+          <th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for package in packages %}
+        <tr>
+          <td><a href="{{ url_for('package_detail', package_id=package.id) }}"><strong>{{ package.name }}</strong></a></td>
+          <td class="mono">{{ package.version }}</td>
+          <td class="mono">{{ package.arch }}</td>
+          <td>{{ package.description or '-' }}</td>
+          <td class="mono">
+            {% set source_lines = package.sources_text.splitlines() | map('trim') | select | list %}
+            {{ source_lines[0] if source_lines else '-' }}
+            {% if source_lines|length > 1 %}<span class="meta-line">等 {{ source_lines|length }} 项</span>{% endif %}
+          </td>
+          <td>
+            <div class="actions">
+              <a class="btn btn-sm" href="{{ url_for('package_detail', package_id=package.id) }}">详情 / 构建</a>
+              <a class="btn btn-sm" href="{{ url_for('package_pkgmeta', package_id=package.id) }}">PKGMETA</a>
+              <a class="btn btn-sm" href="{{ url_for('package_edit', package_id=package.id) }}">编辑</a>
+              <form class="inline-form" method="post" action="{{ url_for('package_delete', package_id=package.id) }}"
+                    onsubmit="return confirm('确定删除软件包定义 {{ package.name }} {{ package.version }} 吗？历史构建记录会保留。');">
+                <button class="btn btn-sm btn-danger" type="submit">删除</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有软件包定义。<a href="{{ url_for('package_new') }}">添加第一个软件包</a>。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

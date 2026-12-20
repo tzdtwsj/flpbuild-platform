@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% from "_macros.html" import status_badge, build_link with context %}
+
+{% block title %}仪表盘 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>仪表盘</h1>
+    <p class="page-sub">管理构建机器、软件包定义、构建记录与源上传。</p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('machine_new', kind='build') }}">添加构建机器</a>
+    <a class="btn" href="{{ url_for('machine_new', kind='source') }}">添加源机器</a>
+    <a class="btn btn-primary" href="{{ url_for('package_new') }}">添加软件包</a>
+  </div>
+</div>
+
+<div class="login-note">
+  已启用单密码登录，首次访问会要求设置密码。源机器只使用 SFTP 接收文件；平台会在本机使用源机器配置的 PGP 私钥维护并签名 <code>Packages.xz</code>。
+</div>
+
+<div class="stats-grid">
+  <div class="stat">
+    <div class="stat-value">{{ stats.build_machines }}</div>
+    <div class="stat-label">构建机器</div>
+  </div>
+  <div class="stat">
+    <div class="stat-value">{{ stats.source_machines }}</div>
+    <div class="stat-label">源机器</div>
+  </div>
+  <div class="stat accent-primary">
+    <div class="stat-value">{{ stats.packages }}</div>
+    <div class="stat-label">软件包定义</div>
+  </div>
+  <div class="stat accent-primary">
+    <div class="stat-value">{{ stats.running }}</div>
+    <div class="stat-label">进行中的构建</div>
+  </div>
+  <div class="stat accent-success">
+    <div class="stat-value">{{ stats.success }}</div>
+    <div class="stat-label">构建成功</div>
+  </div>
+  <div class="stat accent-danger">
+    <div class="stat-value">{{ stats.failed }}</div>
+    <div class="stat-label">构建失败</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2>最近的构建</h2>
+    <a class="btn btn-sm" href="{{ url_for('builds') }}">查看全部</a>
+  </div>
+  <div class="card-body flush table-wrap">
+    {% if recent_builds %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>软件包</th>
+          <th>构建机器</th>
+          <th>状态</th>
+          <th>进度</th>
+          <th>创建时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for build in recent_builds %}
+        <tr>
+          <td class="mono">#{{ build.id }}</td>
+          <td>{{ build_link(build) }}</td>
+          <td>{{ build.machine_name or '-' }}</td>
+          <td>{{ status_badge(build.status) }}</td>
+          <td class="mono">{{ build.progress }}%</td>
+          <td>{{ build.created_at|datetimefmt }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有构建记录。先添加一台构建机器和软件包，然后开始构建。</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header">
+    <h2>最近的源上传</h2>
+    <a class="btn btn-sm" href="{{ url_for('uploads') }}">查看全部</a>
+  </div>
+  <div class="card-body flush table-wrap">
+    {% if uploads %}
+    <table>
+      <thead>
+        <tr>
+          <th>ID</th>
+          <th>构建</th>
+          <th>源机器</th>
+          <th>状态</th>
+          <th>远程路径</th>
+          <th>创建时间</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for upload in uploads %}
+        <tr>
+          <td class="mono">#{{ upload.id }}</td>
+          <td><a href="{{ url_for('build_detail', build_id=upload.build_id) }}">#{{ upload.build_id }}</a></td>
+          <td>{{ upload.machine_name or '-' }}</td>
+          <td>{{ status_badge(upload.status) }}</td>
+          <td class="mono">{{ upload.remote_path or '-' }}</td>
+          <td>{{ upload.created_at|datetimefmt }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <div class="empty">还没有源上传记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
