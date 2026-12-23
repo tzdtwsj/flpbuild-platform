@@ -7,6 +7,8 @@
 """
 
 import fnmatch
+import hashlib
+import io
 import json
 import os
 import posixpath
@@ -595,6 +597,10 @@ def build_package(spec, workdir):
         with open(os.path.join(workdir, "prevent_file"), "w", encoding="utf-8") as f:
             f.write("\n".join(prevent_files) + "\n")
 
+    flp_format = str(spec.get("format") or spec.get("flp_format") or "v1").strip().lower()
+    if flp_format == "v2":
+        return _pack_v2_flp(spec, workdir, dist_dir)
+
     progress(92, "打包 data.tar（优先 zstd）")
     raw_data_path = os.path.join(workdir, "data.tar.raw")
     exclude_patterns = spec.get("exclude") or []
@@ -680,3 +686,205 @@ if __name__ == "__main__":
         print("@@FMPM_ERROR build failed", flush=True)
         exit_code = 1
     sys.exit(exit_code)
+
+
+def _sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _normalize_v2_deps(deps):
+    if isinstance(deps, list):
+        return [str(x).strip() for x in deps if str(x).strip()]
+    if isinstance(deps, dict):
+        out = []
+        for k in sorted(deps.keys()):
+            v = str(deps[k] or "").strip()
+            out.append(f"{k}{v}" if v else str(k))
+        return out
+    return []
+
+
+def _normalize_v2_licenses(lic):
+    if isinstance(lic, list):
+        return [str(x).strip() for x in lic if str(x).strip()]
+    if isinstance(lic, str) and lic.strip() and lic.strip().lower() != "none":
+        return [p.strip() for p in lic.split(",") if p.strip()]
+    return []
+
+
+def _pack_v2_flp(spec, workdir, dist_dir):
+    """按 FMPM v2 规范打包 .flp（PAX tar.zst，强制头部顺序：meta.json -> files.tsv -> post_commit -> rootfs）。"""
+    if not os.path.isdir(dist_dir):
+        raise FileNotFoundError("dist 目录不存在，构建命令没有产生输出: " + dist_dir)
+
+    progress(92, "扫描产物并生成 .FLP v2 清单")
+    exclude_patterns = spec.get("exclude") or []
+    entries = []
+    seen_inodes = {}
+    install_size = 0
+
+    for root, dirs, files in os.walk(dist_dir):
+        dirs.sort()
+        files.sort()
+        for name in list(dirs) + list(files):
+            full_path = os.path.join(root, name)
+            rel = os.path.relpath(full_path, dist_dir).replace(os.sep, "/")
+            if rel == ".FLP" or rel.startswith(".FLP/"):
+                raise ValueError(f"产物中不允许包含保留路径: {rel}")
+            if is_excluded(rel, exclude_patterns):
+                print("  排除: " + rel, flush=True)
+                if name in dirs:
+                    dirs.remove(name)
+                continue
+
+            st = os.lstat(full_path)
+            tar_mode = stat.S_IMODE(st.st_mode)
+            uid = st.st_uid
+            gid = st.st_gid
+            size = 0
+            sha = "-"
+            link_target = "-"
+
+            if stat.S_ISLNK(st.st_mode):
+                etype = "sym"
+                link_target = os.readlink(full_path)
+            elif stat.S_ISDIR(st.st_mode):
+                etype = "dir"
+            elif stat.S_ISREG(st.st_mode):
+                key = (st.st_dev, st.st_ino)
+                if key in seen_inodes:
+                    etype = "lnk"
+                    link_target = seen_inodes[key]
+                else:
+                    seen_inodes[key] = rel
+                    etype = "reg"
+                    size = st.st_size
+                    sha = _sha256_file(full_path)
+                    install_size += size
+            else:
+                continue
+
+            entries.append({
+                "rel": rel,
+                "full": full_path,
+                "type": etype,
+                "mode": tar_mode,
+                "uid": uid,
+                "gid": gid,
+                "size": size,
+                "sha256": sha,
+                "link_target": link_target,
+                "mtime": int(st.st_mtime),
+            })
+
+    entries.sort(key=lambda e: e["rel"])
+    tsv_lines = [
+        f"/{e['rel']}\t{e['type']}\t{e['mode']:04o}\t{e['uid']}\t{e['gid']}\t{e['size']}\t{e['sha256']}\t{e['link_target']}"
+        for e in entries
+    ]
+    tsv_bytes = ("\n".join(tsv_lines) + ("\n" if tsv_lines else "")).encode("utf-8")
+
+    release = int(spec.get("release") or 1)
+    arch = spec.get("architecture") or spec.get("arch") or "x86_64"
+    build_time = int(spec.get("build_time") or time.time())
+    prevent_files = [p.strip() for p in (spec.get("backup") or spec.get("prevent_file") or []) if str(p).strip()]
+
+    meta = {
+        "meta_version": 2,
+        "name": spec["name"],
+        "version": spec["version"],
+        "release": release,
+        "arch": arch,
+        "licenses": _normalize_v2_licenses(spec.get("licenses") or spec.get("license") or []),
+        "tags": [str(t) for t in (spec.get("tags") or [])],
+        "build_time": build_time,
+        "install_size": install_size,
+        "essential": bool(spec.get("essential", False)),
+        "multi_arch": spec.get("multi_arch") or "none",
+        "impact": spec.get("impact") or "none",
+        "depends": _normalize_v2_deps(spec.get("depends") or spec.get("dependencies") or []),
+        "provides": [str(p) for p in (spec.get("provides") or [])],
+        "conflicts": _normalize_v2_deps(spec.get("conflicts") or spec.get("breaks") or []),
+        "replaces": [str(r) for r in (spec.get("replaces") or [])],
+        "backup": prevent_files,
+    }
+    if spec.get("description"):
+        meta["description"] = spec["description"]
+    if spec.get("homepage"):
+        meta["homepage"] = spec["homepage"]
+    if spec.get("builder"):
+        meta["builder"] = spec["builder"]
+    if spec.get("optdepends"):
+        meta["optdepends"] = spec["optdepends"]
+    if spec.get("notices"):
+        meta["notices"] = [str(n) for n in spec["notices"]]
+
+    meta_bytes = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+    post_commit = spec.get("post_commit") or ""
+    if not str(post_commit).strip():
+        post_commit = (spec.get("hooks") or {}).get("post_install") or ""
+    post_commit_bytes = str(post_commit).encode("utf-8") if str(post_commit).strip() else b""
+
+    raw_tar_path = os.path.join(workdir, "v2_payload.tar.raw")
+    artifact_name = f"{spec['name']}-{spec['version']}-{release}-{arch}.flp"
+    artifact_path = os.path.join(workdir, artifact_name)
+
+    def write_mem_entry(tw, arcname, data, mode):
+        ti = tarfile.TarInfo(name=arcname)
+        ti.size = len(data)
+        ti.mode = mode
+        ti.mtime = build_time
+        ti.type = tarfile.REGTYPE
+        tw.addfile(ti, io.BytesIO(data))
+
+    try:
+        with tarfile.open(raw_tar_path, "w", format=tarfile.PAX_FORMAT) as tw:
+            write_mem_entry(tw, ".FLP/meta.json", meta_bytes, 0o644)
+            write_mem_entry(tw, ".FLP/files.tsv", tsv_bytes, 0o644)
+            if post_commit_bytes:
+                write_mem_entry(tw, ".FLP/post_commit", post_commit_bytes, 0o755)
+            for e in entries:
+                ti = tarfile.TarInfo(name=e["rel"] + ("/" if e["type"] == "dir" else ""))
+                ti.mode = e["mode"]
+                ti.uid = e["uid"]
+                ti.gid = e["gid"]
+                ti.mtime = e["mtime"]
+                if e["type"] == "dir":
+                    ti.type = tarfile.DIRTYPE
+                    tw.addfile(ti)
+                elif e["type"] == "sym":
+                    ti.type = tarfile.SYMTYPE
+                    ti.linkname = e["link_target"]
+                    tw.addfile(ti)
+                elif e["type"] == "lnk":
+                    ti.type = tarfile.LNKTYPE
+                    ti.linkname = e["link_target"]
+                    tw.addfile(ti)
+                elif e["type"] == "reg":
+                    ti.type = tarfile.REGTYPE
+                    ti.size = e["size"]
+                    with open(e["full"], "rb") as rf:
+                        tw.addfile(ti, rf)
+
+        if _compress_zstd(raw_tar_path, artifact_path):
+            pass
+        elif _compress_xz(raw_tar_path, artifact_path):
+            pass
+        else:
+            _compress_gz(raw_tar_path, artifact_path)
+    finally:
+        if os.path.exists(raw_tar_path):
+            try:
+                os.remove(raw_tar_path)
+            except OSError:
+                pass
+
+    progress(98, "v2 软件包生成完成")
+    print("@@FMPM_ARTIFACT " + artifact_name, flush=True)
+    progress(100, "构建成功")
+    return artifact_path
