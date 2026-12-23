@@ -531,7 +531,7 @@ def mark_interrupted_builds():
         )
         db.execute(
             "UPDATE source_uploads SET status = 'failed', message = ?, finished_at = ? "
-            "WHERE status IN ('queued', 'running')",
+            "WHERE status = 'running'",
             ("平台重启，上传中断", now),
         )
 
@@ -577,6 +577,38 @@ def list_source_uploads(build_id=None, limit=200):
     return _query(
         "SELECT * FROM source_uploads ORDER BY id DESC LIMIT ?", (limit,)
     )
+
+
+def count_running_source_uploads(machine_id):
+    return _query_one(
+        "SELECT COUNT(*) AS count FROM source_uploads WHERE machine_id = ? AND status = 'running'",
+        (machine_id,),
+    )["count"]
+
+
+def list_queued_source_uploads(machine_id):
+    return _query(
+        "SELECT * FROM source_uploads WHERE machine_id = ? AND status = 'queued' ORDER BY id",
+        (machine_id,),
+    )
+
+
+def list_machines_with_queued_source_uploads():
+    return _query(
+        "SELECT DISTINCT machine_id FROM source_uploads "
+        "WHERE status = 'queued' AND machine_id IS NOT NULL"
+    )
+
+
+def claim_queued_source_upload(upload_id):
+    """原子地把排队中的源上传标记为 running，成功返回 True。"""
+    with connection() as db:
+        cursor = db.execute(
+            "UPDATE source_uploads SET status = 'running', message = ? "
+            "WHERE id = ? AND status = 'queued'",
+            ("准备上传", upload_id),
+        )
+        return cursor.rowcount == 1
 
 
 def active_jobs_for_machine(machine_id):

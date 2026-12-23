@@ -447,6 +447,57 @@ class PlatformTestCase(unittest.TestCase):
         self.assertEqual(upload["status"], "failed")
         self.assertIn("产物不存在", upload["message"])
 
+    def test_source_upload_queue_per_machine(self):
+        build_id = db.create_build({
+            "package_id": None,
+            "package_name": "hello",
+            "package_version": "1.0.0",
+            "package_arch": "x86_64",
+            "spec_json": "{}",
+            "status": "success",
+        })
+        machine_id = self.create_source_machine()
+        upload_fields = {
+            "build_id": build_id,
+            "machine_id": machine_id,
+            "machine_name": "source",
+            "status": "queued",
+        }
+        first_id = db.create_source_upload(dict(upload_fields))
+        second_id = db.create_source_upload(dict(upload_fields))
+        started = []
+        release_first = threading.Event()
+        second_finished = threading.Event()
+
+        def fake_run(upload_id):
+            started.append(upload_id)
+            if upload_id == first_id:
+                release_first.wait(5)
+            db.update_source_upload(
+                upload_id,
+                {"status": "success", "finished_at": db.utc_now()},
+            )
+            if upload_id == second_id:
+                second_finished.set()
+
+        with patch.object(builder_worker, "run_source_upload", side_effect=fake_run):
+            builder_worker.start_source_upload(first_id)
+            builder_worker.start_source_upload(second_id)
+            deadline = time.monotonic() + 5
+            while first_id not in started and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertEqual(started, [first_id])
+            self.assertEqual(db.get_source_upload(first_id)["status"], "running")
+            self.assertEqual(db.get_source_upload(second_id)["status"], "queued")
+            release_first.set()
+            deadline = time.monotonic() + 5
+            while not second_finished.is_set() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(second_finished.is_set())
+            self.assertEqual(started, [first_id, second_id])
+            self.assertEqual(db.get_source_upload(first_id)["status"], "success")
+            self.assertEqual(db.get_source_upload(second_id)["status"], "success")
+
     def test_machine_delete_blocked_by_active_build(self):
         machine_id = self.create_build_machine()
         package = db.get_package(self.create_package())
@@ -597,12 +648,12 @@ class PlatformTestCase(unittest.TestCase):
             started.append(build_id)
             if build_id == first_id:
                 release_first.wait(5)
-            else:
-                second_finished.set()
             db.update_build(
                 build_id,
                 {"status": "success", "finished_at": db.utc_now()},
             )
+            if build_id == second_id:
+                second_finished.set()
 
         with patch.object(builder_worker, "run_build", side_effect=fake_run):
             builder_worker.start_build(first_id)
@@ -1355,6 +1406,50 @@ class RemoteBuilderTest(unittest.TestCase):
             ):
                 with self.assertRaises(RuntimeError):
                     module._build_data_payload(raw_path, workdir)
+
+    def test_source_archive_is_kept_after_extraction(self):
+        with tempfile.TemporaryDirectory() as workdir:
+            archive_path = os.path.join(workdir, "source.tar.gz")
+            with tarfile.open(archive_path, "w:gz") as tar:
+                data = b"extracted-content"
+                info = tarfile.TarInfo("hello.txt")
+                info.size = len(data)
+                info.mode = 0o644
+                tar.addfile(info, io.BytesIO(data))
+            spec = {
+                "meta_version": 1,
+                "name": "srctest",
+                "version": "1.0.0",
+                "architecture": "x86_64",
+                "dependencies": {},
+                "breaks": {},
+                "sources": [archive_path],
+                "prepare": [],
+                "build": [
+                    "mkdir -p ../dist",
+                    "cp hello.txt ../dist/hello.txt",
+                    "cp source.tar.gz ../dist/source.tar.gz",
+                ],
+                "src_dir": "src",
+                "dist_dir": "dist",
+                "hooks": {},
+            }
+            spec_path = os.path.join(workdir, "spec.json")
+            with open(spec_path, "w", encoding="utf-8") as f:
+                json.dump(spec, f)
+            script = os.path.join(PROJECT_ROOT, "remote", "pkgbuilder.py")
+            result = subprocess.run(
+                [sys.executable, script, "spec.json"],
+                cwd=workdir,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(os.path.exists(os.path.join(workdir, "src", "source.tar.gz")))
+            self.assertTrue(os.path.exists(os.path.join(workdir, "src", "hello.txt")))
+            self.assertTrue(os.path.exists(os.path.join(workdir, "dist", "source.tar.gz")))
+            self.assertTrue(os.path.exists(os.path.join(workdir, "dist", "hello.txt")))
 
     def test_phase_environment_and_builtins(self):
         with tempfile.TemporaryDirectory() as workdir:

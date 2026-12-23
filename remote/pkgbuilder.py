@@ -340,11 +340,11 @@ def fetch_sources(sources, srcdir):
         if filename.endswith((".tar.gz", ".tar.xz", ".tar.bz2", ".tar")):
             print(f"解压 tar 包: {filename}", flush=True)
             safe_extract_tar(destination, srcdir)
-            os.remove(destination)
+            print(f"保留源码包: {filename}", flush=True)
         elif filename.endswith(".zip"):
             print(f"解压 zip 包: {filename}", flush=True)
             safe_extract_zip(destination, srcdir)
-            os.remove(destination)
+            print(f"保留源码包: {filename}", flush=True)
         else:
             print(f"保留文件: {filename}", flush=True)
         progress(base + 5 if total else 30, f"已获取 {index}/{total}")

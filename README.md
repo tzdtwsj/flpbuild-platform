@@ -21,7 +21,7 @@
   - 默认删除远端临时目录；如果构建时勾选“构建完成后不删除产物”，则保留远端目录
 - **构建记录与进度**：实时轮询构建状态、进度条和日志；完整构建日志可以下载为 `.log.gz`；记录可以手动删除，删除时同时清理平台产物和日志。
 - **取消与重试**：运行中的构建可以取消（平台会通过 SSH 在远端临时目录创建 `CANCEL` 文件，`pkgbuilder.py` 轮询后终止当前进程组），已完成/失败/取消的构建可以重试。
-- **源上传与 metadata 签名**：构建成功的 `.flp` 通过 SFTP 上传到源机器的 `源根目录/packages/<源名称>/<架构>/`，平台更新该架构的 `Packages.xz`，再更新源根目录的 `metadata`（架构列表和各 `Packages.xz` 的 SHA-256），并用源机器配置的 PGP 私钥签名 metadata。`Packages.xz` 本身不再单独签名。源机器上不需要运行任何程序。
+- **源上传与 metadata 签名**：构建成功的 `.flp` 通过 SFTP 上传到源机器的 `源根目录/packages/<源名称>/<架构>/`，平台更新该架构的 `Packages.xz`，再更新源根目录的 `metadata`（架构列表和各 `Packages.xz` 的 SHA-256），并用源机器配置的 PGP 私钥签名 metadata。`Packages.xz` 本身不再单独签名。源机器上不需要运行任何程序。每台源机器同一时间最多运行 1 个上传任务，其余上传任务保持“排队中”，前一个任务结束后自动启动下一个。
 - **30 天保留**：平台拉回的构建产物默认保留 30 天，过期后自动删除文件；构建记录保留并标记“产物已过期清理”。
 - **离线界面**：页面和样式自包含，不加载外部 CDN。
 
@@ -74,7 +74,7 @@ FLPBUILD_HOST=:: python app.py
 3. 添加一个**软件包定义**。
    - 可以直接上传 `PKGMETA` 自动填充表单，也可以手动填写。
    - 软件包详情页可以点击“下载 PKGMETA”，导出文件包含生命周期脚本、`trigger` 脚本、`prevent_file` 和 `TRIGGERS` 声明。
-   - `SOURCE` 每行一个，支持 `git+URL`、`http(s)://...`、构建机器上的本地路径。
+   - `SOURCE` 每行一个，支持 `git+URL`、`http(s)://...`、构建机器上的本地路径。下载的 tar/zip 会自动解压到 `SRCDIR`，解压后原始压缩包仍保留在 `SRCDIR` 中。
    - `PREPARE` 在工作目录执行，`BUILD` 在 `SRCDIR`（默认 `src`）执行。
    - 构建产物放入 `DISTDIR`（默认 `dist`），会被打包成 `data.tar.*`：优先使用 zstd（`data.tar.zst`），不可用时依次回退到 xz（`data.tar.xz`）、bz2（`data.tar.bz2`）、gz（`data.tar.gz`）。产物是 fmpm v1 `.flp`：根目录包含 `package.json`（`meta_version: 1`，使用 `architecture`/`dependencies`/`breaks`/`triggers` 字段）、`data.tar.*`、生命周期钩子、`trigger` 脚本和 `prevent_file`。
    - 可以填写 `prevent_file` 列表（每行一个路径），这些文件在 `fmpm remove` 时保留、在 `fmpm purge` 时删除，常用于配置文件。
@@ -92,6 +92,7 @@ FLPBUILD_HOST=:: python app.py
    - 在“查看软件包”页面可以删除某个索引条目：平台会通过 SFTP 更新 `Packages.xz`、更新并用 PGP 私钥重新签名 `metadata`，并删除对应的 `.flp` 文件。如果该架构的最后一个软件包被删除，还会从 metadata 移除该架构并删除 `Packages.xz`。
    - 要新增或修改源上的软件包，不要直接编辑索引，而是从构建详情页上传新的 `.flp`；上传流程会合并索引并更新、签名 metadata。
 7. 在构建详情页选择源机器上传。平台会：
+   - 同一台源机器同一时间只执行一个上传任务，其他上传任务按创建顺序排队等待
    - 上传 `.flp` 到 `源根目录/packages/<源名称>/<架构>/`
    - 读取/合并 `Packages.xz`（保留同名其他版本）
    - 更新 `metadata` 中的架构列表和 `Packages.xz` 的 SHA-256
@@ -282,11 +283,11 @@ cat 管道不依赖 SFTP 子系统，只需要构建机器允许 SSH 执行命�
 python -m unittest discover -s tests -v
 ```
 
-测试覆盖：登录/首次设置密码、表单校验、PKGMETA 解析/下载、`prevent_file`、`EXCLUDE` 全局设置与打包排除、四组全局阶段命令合并、构建并发上限与排队、data 负载 zstd → xz → bz2 → gz 压缩回退、源软件包查看、原始 JSON 查看与删除、metadata 生成/签名/架构维护、数据库读写、构建规格生成、阶段隔离与内置变量、完整日志 gzip 下载、取消/重试/删除、环境检查字段、`Packages.xz` 条目与 PGP 签名、pkgbuilder 本地打包和取消标记等。
+测试覆盖：登录/首次设置密码、表单校验、PKGMETA 解析/下载、`prevent_file`、`EXCLUDE` 全局设置与打包排除、四组全局阶段命令合并、构建并发上限与排队、源上传单机排队、data 负载 zstd → xz → bz2 → gz 压缩回退、源软件包查看、原始 JSON 查看与删除、metadata 生成/签名/架构维护、数据库读写、构建规格生成、阶段隔离与内置变量、完整日志 gzip 下载、取消/重试/删除、环境检查字段、`Packages.xz` 条目与 PGP 签名、pkgbuilder 本地打包和取消标记等。
 
 ## 当前限制
 
-- 构建任务由平台进程内的线程执行；平台重启时正在运行的任务会被标记为失败，不会自动恢复；仍在排队的任务会在平台启动后按机器的并发上限继续调度。
+- 构建和源上传任务由平台进程内的线程执行；平台重启时正在运行的任务会被标记为失败，不会自动恢复；仍在排队的构建和源上传任务会在平台启动后继续调度。
 - 当前 fmpm 解压器支持 zstd、gzip 和 xz，尚未实现 bzip2。平台按 zstd → xz → bz2 → gz 回退；只有在 zstd 和 xz 都不可用时才会生成 `data.tar.bz2`，这种负载需要支持 bzip2 的 fmpm 版本才能安装。
 - 没有管理员重置密码页面；忘记密码需要手动修改/删除数据库中的 `password_hash` 设置。
 - 源上传的索引合并假设 `Packages.xz` 合法且可由当前平台读取；索引损坏时上传会失败以保护现有源。

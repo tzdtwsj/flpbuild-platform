@@ -1071,7 +1071,10 @@ def build_upload(build_id):
         "message": "排队中",
     })
     builder_worker.start_source_upload(upload_id)
-    flash("上传任务已开始", "success")
+    if (db.get_source_upload(upload_id) or {}).get("status") == "queued":
+        flash("该源机器已有上传任务，当前任务已排队等待", "success")
+    else:
+        flash("上传任务已开始", "success")
     return redirect(url_for("build_detail", build_id=build_id))
 
 

@@ -54,7 +54,7 @@ DISTDIR = "dist"
 | `HOMEPAGE` | 字符串 | 软件包主页，可省略。 |
 | `DEPEND` | 字典 | 依赖的软件包及版本约束，例如 `{"libfoo": ">=1.0.0"}`。 |
 | `BREAK` | 字典 | 与哪些软件包不兼容，例如 `{"oldpkg": "<2.0.0"}`。 |
-| `SOURCE` | 列表 | 源码来源。支持 `git+URL`、`http(s)://`、构建机器上的本地路径；tar/zip 会自动解压到 `SRCDIR`。 |
+| `SOURCE` | 列表 | 源码来源。支持 `git+URL`、`http(s)://`、构建机器上的本地路径；tar/zip 会自动解压到 `SRCDIR`，并保留原始压缩包。 |
 | `PREPARE` | 列表 | 准备命令，在构建临时根目录执行。 |
 | `BUILD` | 列表 | 构建命令，在 `SRCDIR` 执行。 |
 | `SRCDIR` | 字符串 | 源码目录名，默认 `src`。 |

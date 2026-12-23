@@ -108,9 +108,11 @@ def dispatch_machine(machine_id):
 
 
 def dispatch_all():
-    """平台启动后恢复所有机器上仍在排队的构建。"""
+    """平台启动后恢复所有机器上仍在排队的构建和源上传。"""
     for row in db.list_machines_with_queued_builds():
         dispatch_machine(row["machine_id"])
+    for row in db.list_machines_with_queued_source_uploads():
+        dispatch_source_machine(row["machine_id"])
 
 
 def _run_build_worker(build_id):
@@ -323,14 +325,46 @@ def _write_cancel_marker(build_id):
         pass
 
 
+_upload_schedule_lock = threading.RLock()
+
+
 def start_source_upload(upload_id):
-    thread = threading.Thread(
-        target=run_source_upload,
-        args=(upload_id,),
-        daemon=True,
-        name=f"upload-{upload_id}",
-    )
-    thread.start()
+    """尝试开始上传；同一源机器已有运行中的上传时保持 queued 等待。"""
+    upload = db.get_source_upload(upload_id)
+    if upload is None:
+        return
+    dispatch_source_machine(upload.get("machine_id"))
+
+
+def dispatch_source_machine(machine_id):
+    """每台源机器同一时间最多启动一个上传任务，其余按创建顺序排队。"""
+    if machine_id is None:
+        return
+    with _upload_schedule_lock:
+        running = db.count_running_source_uploads(machine_id)
+        for queued in db.list_queued_source_uploads(machine_id):
+            if running >= 1:
+                break
+            if not db.claim_queued_source_upload(queued["id"]):
+                continue
+            running += 1
+            thread = threading.Thread(
+                target=_run_source_upload_worker,
+                args=(queued["id"],),
+                daemon=True,
+                name=f"upload-{queued['id']}",
+            )
+            thread.start()
+
+
+def _run_source_upload_worker(upload_id):
+    upload = db.get_source_upload(upload_id)
+    machine_id = upload.get("machine_id") if upload else None
+    try:
+        run_source_upload(upload_id)
+    finally:
+        if machine_id is not None:
+            dispatch_source_machine(machine_id)
 
 
 def run_source_upload(upload_id):
