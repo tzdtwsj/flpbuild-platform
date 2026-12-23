@@ -1,0 +1,66 @@
+# Glibc 2.44 PKGMETA
+# 依据 Linux From Scratch 13.1-systemd 第 8.5 节生成：
+# https://lfs.xry111.site/zh_CN/13.1-systemd/chapter08/glibc.html
+#
+# 说明：
+# - 安装到构建暂存目录 $DIST_DIR，不直接写入构建机器的 /。
+# - 包含 LFS 8.5.2.1 的 /etc/nsswitch.conf 和 8.5.2.3 的 /etc/ld.so.conf。
+# - make check 在 LFS 中建议执行，但不同宿主环境可能出现页面列出的已知失败，
+#   因此默认注释；需要时请手动取消注释。
+# - locale 数据和 tzdata 时区数据未包含在本 PKGMETA 中，它们是 LFS 8.5.1/8.5.2 的
+#   独立步骤，建议单独打包或安装。
+# - 构建机器需要 LFS 页面前置环境：Linux 5.10+ API 头文件、GCC、Make、Patch、Perl、Bison 等。
+
+NAME = "glibc"
+VERSION = "2.44"
+ARCH = "x86_64"
+DESCRIPTION = "GNU C Library (glibc) 2.44, LFS 13.1-systemd build"
+LICENSE = "LGPL-2.1-or-later"
+BUILDER = "tzdtwsj"
+HOMEPAGE = "https://www.gnu.org/software/libc/"
+
+DEPEND = {}
+BREAK = {}
+
+SOURCE = [
+    "https://ftp.gnu.org/gnu/glibc/glibc-2.44.tar.xz",
+    "https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-fhs-1.patch",
+    "https://www.linuxfromscratch.org/patches/lfs/13.1/glibc-2.44-upstream_fixes-1.patch",
+]
+
+PREPARE = [
+    "cd \"$SRC_DIR/glibc-2.44\" && patch -Np1 -i \"$SRC_DIR/glibc-fhs-1.patch\"",
+    "cd \"$SRC_DIR/glibc-2.44\" && patch -Np1 -i \"$SRC_DIR/glibc-2.44-upstream_fixes-1.patch\"",
+]
+
+BUILD = [
+    "mkdir -p \"$SRC_DIR/glibc-2.44/build\"",
+    "cd \"$SRC_DIR/glibc-2.44/build\" && ../configure --prefix=/usr --disable-werror --disable-nscd libc_cv_slibdir=/usr/lib --enable-stack-protector=strong --enable-kernel=5.10",
+    "cd \"$SRC_DIR/glibc-2.44/build\" && make -j$(nproc)",
+    # "cd \"$SRC_DIR/glibc-2.44/build\" && make check",
+    "cd \"$SRC_DIR/glibc-2.44/build\" && sed '/test-installation/s@$(PERL)@echo not running@' -i ../Makefile",
+    "cd \"$SRC_DIR/glibc-2.44/build\" && make DESTDIR=\"$DIST_DIR\" install",
+    "sed '/RTLDLIST=/s@/usr@@g' -i \"$DIST_DIR/usr/bin/ldd\"",
+    "mkdir -p \"$DIST_DIR/etc/ld.so.conf.d\"",
+    "printf '%s\\n' '# Begin /etc/nsswitch.conf' 'passwd: files systemd' 'group: files systemd' 'shadow: files systemd' 'hosts: mymachines resolve [!UNAVAIL=return] files myhostname dns' 'networks: files' 'protocols: files' 'services: files' 'ethers: files' 'rpc: files' '# End /etc/nsswitch.conf' > \"$DIST_DIR/etc/nsswitch.conf\"",
+    "printf '%s\\n' '# Begin /etc/ld.so.conf' '/usr/local/lib' '/opt/lib' '' '# Add an include directory' 'include /etc/ld.so.conf.d/*.conf' > \"$DIST_DIR/etc/ld.so.conf\"",
+]
+
+SRCDIR = "src"
+DISTDIR = "dist"
+
+PRE_INSTALL = ""
+POST_INSTALL = "#!/bin/sh\nldconfig\n"
+PRE_REMOVE = ""
+POST_REMOVE = ""
+PRE_PURGE = ""
+POST_PURGE = ""
+PRE_UPGRADE = ""
+POST_UPGRADE = "#!/bin/sh\nldconfig\necho 'glibc 已升级，请尽快重启系统' >&2\n"
+
+PREVENT_FILE = [
+    "/etc/nsswitch.conf",
+    "/etc/ld.so.conf",
+]
+
+EXCLUDE = []

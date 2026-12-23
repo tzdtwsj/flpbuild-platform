@@ -19,6 +19,7 @@
     <a href="{{ url_for('packages') }}" class="{{ 'active' if request.endpoint in ['packages', 'package_new', 'package_detail', 'package_edit'] }}">软件包</a>
     <a href="{{ url_for('builds') }}" class="{{ 'active' if request.endpoint in ['builds', 'build_detail'] }}">构建记录</a>
     <a href="{{ url_for('uploads') }}" class="{{ 'active' if request.endpoint == 'uploads' }}">源上传</a>
+    <a href="{{ url_for('global_pkgmeta_settings') }}" class="{{ 'active' if request.endpoint == 'global_pkgmeta_settings' }}">全局 PKGMETA</a>
   </nav>
   <form class="logout-form" method="post" action="{{ url_for('logout') }}">
     <button class="logout-button" type="submit">退出登录</button>

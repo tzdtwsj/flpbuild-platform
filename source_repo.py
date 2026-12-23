@@ -25,6 +25,7 @@ def build_index_entry(build, spec, artifact_path):
         "license": spec.get("license", ""),
         "dependencies": spec.get("dependencies") or {},
         "breaks": spec.get("breaks") or {},
+        "triggers": spec.get("triggers") or [],
         "builder": spec.get("builder", ""),
         "homepage": spec.get("homepage", ""),
         "hash": {name: digest.hexdigest() for name, digest in hashes.items()},

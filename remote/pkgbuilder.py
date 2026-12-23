@@ -6,6 +6,7 @@
 脚本只依赖 Python 标准库。
 """
 
+import fnmatch
 import json
 import os
 import posixpath
@@ -28,7 +29,8 @@ from pathlib import Path
 
 HOOK_NAMES = [
     "pre_install", "post_install", "pre_remove", "post_remove",
-    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade", "prevent_file",
+    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade",
+    "trigger", "prevent_file",
 ]
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]*$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._!-]*$")
@@ -364,6 +366,158 @@ def run_commands(commands, cwd, start_percent, end_percent, label, timeout, env)
         shell.close()
 
 
+def _exclude_match_segments(pattern_parts, path_parts):
+    if not pattern_parts:
+        return not path_parts
+    if pattern_parts[0] == "**":
+        return any(
+            _exclude_match_segments(pattern_parts[1:], path_parts[index:])
+            for index in range(len(path_parts) + 1)
+        )
+    if not path_parts:
+        return False
+    return fnmatch.fnmatchcase(path_parts[0], pattern_parts[0]) and _exclude_match_segments(
+        pattern_parts[1:], path_parts[1:]
+    )
+
+
+def is_excluded(relpath, patterns):
+    """判断 DISTDIR 内的相对路径是否命中 EXCLUDE 规则。
+
+    * 只匹配单级路径中的任意字符，** 可跨多级路径，? 匹配单个字符。
+    * 命中某个路径或它的任一父目录前缀时，都视为排除；因此目录规则会排除整棵子树。
+    """
+    path_parts = [
+        part for part in str(relpath).replace("\\", "/").split("/")
+        if part and part != "."
+    ]
+    if not path_parts:
+        return False
+    for item in patterns or []:
+        pattern = str(item).strip().replace("\\", "/")
+        while pattern.startswith("./"):
+            pattern = pattern[2:]
+        pattern = pattern.lstrip("/").strip("/")
+        if not pattern:
+            continue
+        pattern_parts = [part for part in pattern.split("/") if part and part != "."]
+        if not pattern_parts:
+            continue
+        for index in range(1, len(path_parts) + 1):
+            if _exclude_match_segments(pattern_parts, path_parts[:index]):
+                return True
+    return False
+
+
+def normalize_triggers(items):
+    """按 fmpm v1 规则去空、规范化路径触发器并去重保序。"""
+    result = []
+    seen = set()
+    for item in items or []:
+        value = str(item).strip()
+        if not value:
+            continue
+        if value.startswith("/"):
+            value = posixpath.normpath(value)
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+class DataCompressionUnavailable(Exception):
+    pass
+
+
+def _compress_zstd(source, destination):
+    try:
+        import zstandard
+    except ImportError:
+        zstandard = None
+    if zstandard is not None:
+        with open(source, "rb") as source_file, open(destination, "wb") as destination_file:
+            zstandard.ZstdCompressor().copy_stream(source_file, destination_file)
+        return
+    executable = shutil.which("zstd")
+    if not executable:
+        raise DataCompressionUnavailable("zstd")
+    with open(destination, "wb") as destination_file:
+        result = subprocess.run(
+            [executable, "-q", "-c", source],
+            stdout=destination_file,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    if result.returncode != 0:
+        message = result.stderr.decode("utf-8", "replace").strip()
+        raise RuntimeError("zstd 压缩失败: " + (message or f"退出码 {result.returncode}"))
+
+
+def _compress_xz(source, destination):
+    try:
+        import lzma
+    except ImportError as e:
+        raise DataCompressionUnavailable("xz") from e
+    with open(source, "rb") as source_file, lzma.open(
+        destination, "wb", format=lzma.FORMAT_XZ
+    ) as destination_file:
+        shutil.copyfileobj(source_file, destination_file)
+
+
+def _compress_bz2(source, destination):
+    try:
+        import bz2
+    except ImportError as e:
+        raise DataCompressionUnavailable("bz2") from e
+    with open(source, "rb") as source_file, bz2.open(destination, "wb") as destination_file:
+        shutil.copyfileobj(source_file, destination_file)
+
+
+def _compress_gz(source, destination):
+    try:
+        import gzip
+    except ImportError as e:
+        raise DataCompressionUnavailable("gz") from e
+    with open(source, "rb") as source_file, gzip.open(destination, "wb") as destination_file:
+        shutil.copyfileobj(source_file, destination_file)
+
+
+def _build_data_payload(raw_path, workdir):
+    """按 zstd → xz → bz2 → gz 的顺序压缩 data.tar，返回实际负载路径。"""
+    attempts = [
+        ("zst", _compress_zstd),
+        ("xz", _compress_xz),
+        ("bz2", _compress_bz2),
+        ("gz", _compress_gz),
+    ]
+    for suffix, compressor in attempts:
+        destination = os.path.join(workdir, "data.tar." + suffix)
+        try:
+            if os.path.exists(destination):
+                os.remove(destination)
+            compressor(raw_path, destination)
+        except DataCompressionUnavailable:
+            print(f"  {suffix} 压缩不可用，回退", flush=True)
+            if os.path.exists(destination):
+                try:
+                    os.remove(destination)
+                except OSError:
+                    pass
+            continue
+        except Exception as e:
+            print(f"  {suffix} 压缩失败（{e}），回退", flush=True)
+            if os.path.exists(destination):
+                try:
+                    os.remove(destination)
+                except OSError:
+                    pass
+            continue
+        print(f"  负载压缩格式: data.tar.{suffix}", flush=True)
+        return destination
+    raise RuntimeError("没有可用的 data.tar 压缩方式（已尝试 zstd、xz、bz2、gz）")
+
+
 def validate_spec(spec):
     if not isinstance(spec, dict):
         raise ValueError("spec 不是 JSON 对象")
@@ -376,7 +530,7 @@ def validate_spec(spec):
         raise ValueError("非法版本号: " + repr(version))
     if not isinstance(arch, str) or not ARCH_RE.match(arch):
         raise ValueError("非法架构: " + repr(arch))
-    for key in ("sources", "prepare", "build", "prevent_file"):
+    for key in ("sources", "prepare", "build", "prevent_file", "triggers", "exclude"):
         value = spec.get(key, [])
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             raise ValueError(key + " 必须是字符串数组")
@@ -441,13 +595,33 @@ def build_package(spec, workdir):
         with open(os.path.join(workdir, "prevent_file"), "w", encoding="utf-8") as f:
             f.write("\n".join(prevent_files) + "\n")
 
-    progress(92, "打包 data.tar.xz")
-    data_path = os.path.join(workdir, "data.tar.xz")
-    with tarfile.open(data_path, "w:xz") as tar:
-        if not os.path.isdir(dist_dir):
-            raise FileNotFoundError("dist 目录不存在，构建命令没有产生输出: " + dist_dir)
-        for entry in sorted(os.listdir(dist_dir)):
-            tar.add(os.path.join(dist_dir, entry), arcname=entry)
+    progress(92, "打包 data.tar（优先 zstd）")
+    raw_data_path = os.path.join(workdir, "data.tar.raw")
+    exclude_patterns = spec.get("exclude") or []
+
+    def tar_filter(tarinfo):
+        if is_excluded(tarinfo.name, exclude_patterns):
+            print("  排除: " + tarinfo.name, flush=True)
+            return None
+        return tarinfo
+
+    try:
+        with tarfile.open(raw_data_path, "w") as tar:
+            if not os.path.isdir(dist_dir):
+                raise FileNotFoundError("dist 目录不存在，构建命令没有产生输出: " + dist_dir)
+            for entry in sorted(os.listdir(dist_dir)):
+                tar.add(
+                    os.path.join(dist_dir, entry),
+                    arcname=entry,
+                    filter=tar_filter,
+                )
+        data_path = _build_data_payload(raw_data_path, workdir)
+    finally:
+        if os.path.exists(raw_data_path):
+            try:
+                os.remove(raw_data_path)
+            except OSError:
+                pass
 
     package_json = {
         "meta_version": 1,
@@ -460,6 +634,7 @@ def build_package(spec, workdir):
         "homepage": spec.get("homepage", ""),
         "dependencies": spec.get("dependencies") or {},
         "breaks": spec.get("breaks") or {},
+        "triggers": normalize_triggers(spec.get("triggers") or []),
     }
     with open(os.path.join(workdir, "package.json"), "w", encoding="utf-8") as f:
         json.dump(package_json, f, ensure_ascii=False, indent=4)
@@ -468,7 +643,7 @@ def build_package(spec, workdir):
     artifact_path = os.path.join(workdir, artifact_name)
     with tarfile.open(artifact_path, "w") as tar:
         tar.add(os.path.join(workdir, "package.json"), arcname="package.json")
-        tar.add(data_path, arcname="data.tar.xz")
+        tar.add(data_path, arcname=os.path.basename(data_path))
         for hook_name in HOOK_NAMES:
             hook_path = os.path.join(workdir, hook_name)
             if os.path.exists(hook_path):

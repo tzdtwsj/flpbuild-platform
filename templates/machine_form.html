@@ -67,10 +67,10 @@
         <div class="hint">远端目录结构为 <code>源根目录/packages/源名称/架构/</code>；fmpm 的 sources.list 第二列应与此一致。</div>
       </div>
       <div class="field">
-        <label for="pgp_key">PGP 私钥（用于签名 Packages.xz）</label>
+        <label for="pgp_key">PGP 私钥（用于签名 metadata）</label>
         <textarea id="pgp_key" name="pgp_key" class="code" rows="7"
                   placeholder="{{ '留空保持现有私钥' if mode == 'edit' and machine and machine.pgp_key_enc else '-----BEGIN PGP PRIVATE KEY BLOCK-----' }}"></textarea>
-        <div class="hint">源机器只通过 SFTP 接收文件，不会在源上运行任何程序；平台在本地更新并签名 <code>Packages.xz</code> 和 <code>Packages.xz.sig</code>。</div>
+        <div class="hint">源机器只通过 SFTP 接收文件，不会在源上运行任何程序；平台在本地更新 <code>Packages.xz</code>，并维护和签名源根目录的 <code>metadata</code>（记录架构和各 Packages.xz 的 SHA-256）。</div>
       </div>
       <div class="field">
         <label for="pgp_passphrase">PGP 私钥口令（可选）</label>
@@ -83,6 +83,24 @@
       <div class="field">
         <label for="python_min_version">Python 最低版本</label>
         <input id="python_min_version" type="text" name="python_min_version" value="{{ values.get('python_min_version', '3.10') }}" required>
+      </div>
+      <div class="field">
+        <label for="transfer_mode">文件传输方式</label>
+        <select id="transfer_mode" name="transfer_mode">
+          <option value="auto" {% if values.get('transfer_mode', 'auto') == 'auto' %}selected{% endif %}>自动（SFTP 优先，失败回退 SSH cat 管道）</option>
+          <option value="sftp" {% if values.get('transfer_mode', 'auto') == 'sftp' %}selected{% endif %}>仅 SFTP</option>
+          <option value="cat" {% if values.get('transfer_mode', 'auto') == 'cat' %}selected{% endif %}>仅 SSH cat 管道</option>
+        </select>
+        <div class="hint">
+          构建文件（spec.json、pkgbuilder.py、产物 .flp）的传输方式。cat 管道只要求 SSH 可执行命令和远端有 cat，
+          不需要 SFTP 子系统；源机器仍只使用 SFTP。
+        </div>
+      </div>
+      <div class="field">
+        <label for="max_concurrent_builds">最大同时构建数量</label>
+        <input id="max_concurrent_builds" type="number" name="max_concurrent_builds" min="1"
+               value="{{ values.get('max_concurrent_builds') or '' }}" placeholder="留空表示无上限">
+        <div class="hint">每台构建机器可同时运行的最大构建数，最小为 1；留空表示无上限。达到上限后新建的构建会保持“排队中”，等待前面的构建结束后按创建顺序自动启动。</div>
       </div>
       <div class="field">
         <label for="python_modules">需要的 Python 模块（逗号或换行分隔，可选）</label>

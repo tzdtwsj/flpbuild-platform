@@ -48,8 +48,11 @@
           <td class="mono">{{ machine.remote_dir }}</td>
           <td>
             <div class="actions">
+              {% if machine.kind == 'source' %}
+              <a class="btn btn-sm" href="{{ url_for('machine_packages', machine_id=machine.id) }}">查看软件包</a>
+              {% endif %}
               <form class="inline-form" method="post" action="{{ url_for('machine_test', machine_id=machine.id) }}">
-                <button class="btn btn-sm" type="submit">测试连接 / 环境检查</button>
+                <button class="btn btn-sm" type="submit">测试连接 / 环境 / 传输检查</button>
               </form>
               <a class="btn btn-sm" href="{{ url_for('machine_edit', machine_id=machine.id) }}">编辑</a>
               <form class="inline-form" method="post" action="{{ url_for('machine_delete', machine_id=machine.id) }}"
@@ -61,6 +64,8 @@
               <div class="meta-line">源名称：<code>{{ machine.source_name }}</code> · PGP 私钥：{{ '已配置' if machine.pgp_key_enc else '未配置' }}</div>
             {% else %}
               <div class="meta-line">Python ≥ {{ machine.python_min_version }}{% if machine.python_modules %} · 模块：{{ machine.python_modules.splitlines()|join(', ') }}{% endif %}{% if machine.system_commands %} · 命令：{{ machine.system_commands.splitlines()|join(', ') }}{% endif %}</div>
+              <div class="meta-line">传输方式：{% if machine.transfer_mode == 'cat' %}仅 SSH cat 管道{% elif machine.transfer_mode == 'sftp' %}仅 SFTP{% else %}自动（SFTP → cat）{% endif %}</div>
+              <div class="meta-line">最大同时构建：{{ machine.max_concurrent_builds or '无上限' }}</div>
             {% endif %}
           </td>
         </tr>

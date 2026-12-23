@@ -4,7 +4,7 @@ import json
 
 SCRIPT_HOOKS = [
     "pre_install", "post_install", "pre_remove", "post_remove",
-    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade",
+    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade", "trigger",
 ]
 
 FIELD_SPEC = {
@@ -23,6 +23,8 @@ FIELD_SPEC = {
     "SRCDIR": ("src_dir", "str"),
     "DISTDIR": ("dist_dir", "str"),
     "PREVENT_FILE": ("prevent_file_text", "list"),
+    "TRIGGERS": ("triggers_text", "list"),
+    "EXCLUDE": ("exclude_text", "list"),
 }
 for _hook in SCRIPT_HOOKS:
     FIELD_SPEC[_hook.upper()] = ("hook_" + _hook, "str")
@@ -134,5 +136,11 @@ def generate_pkgmeta(package, hooks=None):
         )
     lines.append(
         "PREVENT_FILE = " + literal(_split_lines(package.get("prevent_file_text")))
+    )
+    lines.append(
+        "TRIGGERS = " + literal(_split_lines(package.get("triggers_text")))
+    )
+    lines.append(
+        "EXCLUDE = " + literal(_split_lines(package.get("exclude_text")))
     )
     return "\n".join(lines) + "\n"

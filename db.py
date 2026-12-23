@@ -1,5 +1,6 @@
 import json
 import os
+import posixpath
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,13 @@ def utc_now() -> str:
 def utc_after(days: int) -> str:
     return (datetime.now(timezone.utc) + timedelta(days=days)).isoformat(timespec="seconds")
 
+
+GLOBAL_COMMAND_SETTINGS = (
+    ("global_pre_prepare_text", "PREPARE 前"),
+    ("global_post_prepare_text", "PREPARE 后"),
+    ("global_pre_build_text", "BUILD 前"),
+    ("global_post_build_text", "BUILD 后"),
+)
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS machines (
@@ -34,6 +42,8 @@ CREATE TABLE IF NOT EXISTS machines (
     python_min_version TEXT NOT NULL DEFAULT '3.10',
     python_modules TEXT NOT NULL DEFAULT '',
     system_commands TEXT NOT NULL DEFAULT '',
+    transfer_mode TEXT NOT NULL DEFAULT 'auto',
+    max_concurrent_builds INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT
 );
@@ -53,6 +63,8 @@ CREATE TABLE IF NOT EXISTS packages (
     prepare_text TEXT NOT NULL DEFAULT '',
     build_text TEXT NOT NULL DEFAULT '',
     prevent_file_text TEXT NOT NULL DEFAULT '',
+    triggers_text TEXT NOT NULL DEFAULT '',
+    exclude_text TEXT NOT NULL DEFAULT '',
     src_dir TEXT NOT NULL DEFAULT 'src',
     dist_dir TEXT NOT NULL DEFAULT 'dist',
     hooks_json TEXT NOT NULL DEFAULT '{}',
@@ -140,6 +152,8 @@ MIGRATIONS = {
         "python_min_version": "TEXT NOT NULL DEFAULT '3.10'",
         "python_modules": "TEXT NOT NULL DEFAULT ''",
         "system_commands": "TEXT NOT NULL DEFAULT ''",
+        "transfer_mode": "TEXT NOT NULL DEFAULT 'auto'",
+        "max_concurrent_builds": "INTEGER NOT NULL DEFAULT 0",
     },
     "builds": {
         "keep_remote": "INTEGER NOT NULL DEFAULT 0",
@@ -148,6 +162,8 @@ MIGRATIONS = {
     },
     "packages": {
         "prevent_file_text": "TEXT NOT NULL DEFAULT ''",
+        "triggers_text": "TEXT NOT NULL DEFAULT ''",
+        "exclude_text": "TEXT NOT NULL DEFAULT ''",
     },
 }
 
@@ -208,7 +224,7 @@ MACHINE_FIELDS = (
     "private_key_enc", "passphrase_enc", "remote_dir", "notes",
     "source_name", "pgp_key_enc", "pgp_passphrase_enc",
     "python_min_version", "python_modules", "system_commands",
-    "updated_at",
+    "transfer_mode", "max_concurrent_builds", "updated_at",
 )
 
 
@@ -224,6 +240,7 @@ def get_machine(machine_id):
 
 def create_machine(fields):
     data = dict(fields)
+    data.setdefault("max_concurrent_builds", 0)
     data["created_at"] = utc_now()
     return _insert("machines", set(MACHINE_FIELDS) | {"created_at"}, data)
 
@@ -242,7 +259,7 @@ def delete_machine(machine_id):
 PACKAGE_FIELDS = (
     "name", "version", "arch", "description", "license", "builder",
     "homepage", "depends_json", "breaks_json", "sources_text",
-    "prepare_text", "build_text", "prevent_file_text", "src_dir", "dist_dir",
+    "prepare_text", "build_text", "prevent_file_text", "triggers_text", "exclude_text", "src_dir", "dist_dir",
     "hooks_json", "updated_at",
 )
 
@@ -281,6 +298,8 @@ def create_package(fields):
     data.setdefault("prepare_text", "")
     data.setdefault("build_text", "")
     data.setdefault("prevent_file_text", "")
+    data.setdefault("triggers_text", "")
+    data.setdefault("exclude_text", "")
     data.setdefault("src_dir", "src")
     data.setdefault("dist_dir", "dist")
     data.setdefault("hooks_json", "{}")
@@ -321,6 +340,18 @@ def package_to_spec(package):
         breaks = {}
     if not isinstance(hooks, dict):
         hooks = {}
+    prepare = split_commands(package.get("prepare_text") or "")
+    build = split_commands(package.get("build_text") or "")
+    prepare = (
+        split_commands(get_setting("global_pre_prepare_text") or "")
+        + prepare
+        + split_commands(get_setting("global_post_prepare_text") or "")
+    )
+    build = (
+        split_commands(get_setting("global_pre_build_text") or "")
+        + build
+        + split_commands(get_setting("global_post_build_text") or "")
+    )
     return {
         "meta_version": 1,
         "name": package["name"],
@@ -333,9 +364,14 @@ def package_to_spec(package):
         "dependencies": dependencies,
         "breaks": breaks,
         "sources": split_commands(package.get("sources_text") or ""),
-        "prepare": split_commands(package.get("prepare_text") or ""),
-        "build": split_commands(package.get("build_text") or ""),
+        "prepare": prepare,
+        "build": build,
         "prevent_file": split_commands(package.get("prevent_file_text") or ""),
+        "triggers": normalize_triggers(split_items(package.get("triggers_text") or "")),
+        "exclude": merge_exclude_patterns(
+            split_items(get_setting("global_exclude_text") or ""),
+            split_items(package.get("exclude_text") or ""),
+        ),
         "src_dir": package.get("src_dir") or "src",
         "dist_dir": package.get("dist_dir") or "dist",
         "hooks": {name: value for name, value in hooks.items() if value and str(value).strip()},
@@ -349,6 +385,44 @@ def split_commands(text):
         if stripped and not stripped.startswith("#"):
             commands.append(stripped)
     return commands
+
+
+def split_items(text):
+    """把每行一项的文本拆成列表，保留以 # 开头的值。"""
+    return [line.strip() for line in (text or "").splitlines() if line.strip()]
+
+
+def merge_exclude_patterns(global_patterns, package_patterns):
+    """合并全局与包级 EXCLUDE，规范化后去重保序。"""
+    result = []
+    seen = set()
+    for item in list(global_patterns or []) + list(package_patterns or []):
+        value = str(item).strip().replace("\\", "/")
+        while value.startswith("./"):
+            value = value[2:]
+        value = value.lstrip("/").strip("/")
+        if not value or value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
+
+
+def normalize_triggers(items):
+    """与 fmpm 的 v1 触发器规则一致：去空、规范化绝对路径并去重保序。"""
+    result = []
+    seen = set()
+    for item in items or []:
+        value = str(item).strip()
+        if not value:
+            continue
+        if value.startswith("/"):
+            value = posixpath.normpath(value)
+        if value in seen:
+            continue
+        seen.add(value)
+        result.append(value)
+    return result
 
 
 BUILD_FIELDS = (
@@ -404,12 +478,55 @@ def update_build(build_id, fields):
     _update("builds", set(BUILD_FIELDS), build_id, fields)
 
 
+def count_running_builds(machine_id):
+    return _query_one(
+        "SELECT COUNT(*) AS count FROM builds WHERE machine_id = ? AND status = 'running'",
+        (machine_id,),
+    )["count"]
+
+
+def list_queued_builds(machine_id):
+    return _query(
+        "SELECT * FROM builds WHERE machine_id = ? AND status = 'queued' ORDER BY id",
+        (machine_id,),
+    )
+
+
+def list_machines_with_queued_builds():
+    return _query(
+        "SELECT DISTINCT machine_id FROM builds WHERE status = 'queued' AND machine_id IS NOT NULL"
+    )
+
+
+def claim_queued_build(build_id):
+    """原子地把排队中的构建标记为 running，成功返回 True。"""
+    with connection() as db:
+        cursor = db.execute(
+            "UPDATE builds SET status = 'running', started_at = ?, progress = 2, "
+            "progress_message = ?, error = NULL "
+            "WHERE id = ? AND status = 'queued'",
+            (utc_now(), "连接构建机器", build_id),
+        )
+        return cursor.rowcount == 1
+
+
+def cancel_queued_build(build_id):
+    """原子地取消排队中的构建；如果已被调度器启动则返回 False。"""
+    with connection() as db:
+        cursor = db.execute(
+            "UPDATE builds SET status = 'cancelled', progress_message = ?, "
+            "error = NULL, finished_at = ? WHERE id = ? AND status = 'queued'",
+            ("已取消", utc_now(), build_id),
+        )
+        return cursor.rowcount == 1
+
+
 def mark_interrupted_builds():
     now = utc_now()
     with connection() as db:
         db.execute(
             "UPDATE builds SET status = 'failed', error = ?, progress_message = ?, finished_at = ? "
-            "WHERE status IN ('queued', 'running')",
+            "WHERE status = 'running'",
             ("平台重启，构建中断", "平台重启，构建中断", now),
         )
         db.execute(

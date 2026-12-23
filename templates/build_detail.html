@@ -151,7 +151,12 @@
 {% endif %}
 
 <div class="card">
-  <div class="card-header"><h2>构建日志</h2></div>
+  <div class="card-header">
+    <h2>构建日志</h2>
+    {% if log_exists %}
+    <a class="btn btn-sm" href="{{ url_for('build_log_gz', build_id=build.id) }}">下载完整日志 (.gz)</a>
+    {% endif %}
+  </div>
   <div class="card-body">
     <pre class="log" id="build-log">{{ log_tail }}</pre>
   </div>

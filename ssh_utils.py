@@ -1,7 +1,9 @@
 import io
+import os
 import posixpath
 import re
 import shlex
+import threading
 from contextlib import contextmanager
 
 import paramiko
@@ -82,7 +84,18 @@ def sftp_client(machine, timeout=15):
     transport.connect(username=machine["username"], **auth)
     sftp = None
     try:
-        sftp = paramiko.SFTPClient.from_transport(transport)
+        try:
+            sftp = paramiko.SFTPClient.from_transport(transport)
+        except Exception as e:
+            if isinstance(e, paramiko.sftp.SFTPError) and "Garbage packet" in str(e):
+                raise RuntimeError(
+                    "SFTP 子系统返回了非 SFTP 数据。常见原因：该 SSH 账号的 shell 是 nologin，"
+                    "而 sshd 使用外部 sftp-server 或没有配置可用的 SFTP 子系统。"
+                    "请在源机器启用 internal-sftp（例如 Subsystem sftp internal-sftp，"
+                    "或为该账号设置 ForceCommand internal-sftp），或改用有可用 shell 的专用 SFTP 账号。"
+                    "原始错误: " + str(e)
+                ) from e
+            raise
         if sftp is None:
             raise RuntimeError("无法建立 SFTP 会话")
         sftp.get_channel().settimeout(timeout)
@@ -179,6 +192,18 @@ def sftp_ensure_dir(sftp, remote_path):
     return absolute
 
 
+def sftp_replace(sftp, source, destination):
+    """尽量以原子方式替换远端文件。"""
+    try:
+        sftp.posix_rename(source, destination)
+    except (AttributeError, IOError, OSError):
+        try:
+            sftp.remove(destination)
+        except IOError:
+            pass
+        sftp.rename(source, destination)
+
+
 def sftp_read_bytes(sftp, remote_path):
     try:
         with sftp.open(remote_path, "rb") as f:
@@ -188,6 +213,18 @@ def sftp_read_bytes(sftp, remote_path):
     except IOError as e:
         if getattr(e, "errno", None) == 2:
             return None
+        raise
+
+
+def sftp_remove_if_exists(sftp, remote_path):
+    try:
+        sftp.remove(remote_path)
+        return True
+    except FileNotFoundError:
+        return False
+    except IOError as e:
+        if getattr(e, "errno", None) == 2:
+            return False
         raise
 
 
@@ -223,6 +260,142 @@ def test_source_connection(machine):
         root = sftp_ensure_dir(sftp, machine.get("remote_dir") or "~/flp-source")
         target = sftp_ensure_dir(sftp, posixpath.join(root, "packages", source_name))
     return "SFTP 连接成功\nHOME=" + str(home) + "\n源目录=" + target + "\n源名称=" + source_name
+
+
+
+
+def _drain_channel_output(channel, max_bytes=65536):
+    parts = []
+    collected = 0
+    stream = None
+    try:
+        stream = channel.makefile("rb")
+        while True:
+            chunk = stream.read(65536)
+            if not chunk:
+                break
+            if collected < max_bytes:
+                kept = chunk[:max_bytes - collected]
+                parts.append(kept)
+                collected += len(kept)
+    except Exception:
+        pass
+    finally:
+        if stream is not None:
+            try:
+                stream.close()
+            except Exception:
+                pass
+    return b"".join(parts)
+
+
+def _cat_upload(client, remote_path, source):
+    channel = client.get_transport().open_session()
+    channel.set_combine_stderr(True)
+    channel.exec_command("cat > " + shlex.quote(remote_path))
+    captured = {}
+    reader = threading.Thread(
+        target=lambda: captured.setdefault("data", _drain_channel_output(channel)),
+        daemon=True,
+    )
+    reader.start()
+    try:
+        stream = channel.makefile("wb")
+        try:
+            for chunk in source:
+                if chunk:
+                    stream.write(chunk)
+        finally:
+            stream.close()
+        try:
+            channel.shutdown_write()
+        except Exception:
+            pass
+        exit_code = channel.recv_exit_status()
+    except BaseException:
+        try:
+            channel.close()
+        except Exception:
+            pass
+        raise
+    finally:
+        reader.join(timeout=5)
+        try:
+            channel.close()
+        except Exception:
+            pass
+    if exit_code != 0:
+        raise RuntimeError(
+            "SSH cat 上传失败: " + captured.get("data", b"").decode("utf-8", "replace")
+        )
+
+
+def cat_upload_bytes(client, data, remote_path):
+    _cat_upload(client, remote_path, [data])
+
+
+def cat_upload_file(client, local_path, remote_path):
+    def file_chunks():
+        with open(local_path, "rb") as f:
+            while True:
+                chunk = f.read(262144)
+                if not chunk:
+                    break
+                yield chunk
+
+    _cat_upload(client, remote_path, file_chunks())
+
+
+def cat_download_file(client, remote_path, local_path):
+    channel = client.get_transport().open_session()
+    channel.exec_command("cat < " + shlex.quote(remote_path))
+    stderr_capture = {}
+
+    def read_stderr():
+        stream = None
+        try:
+            stream = channel.makefile_stderr("rb")
+            stderr_capture["data"] = stream.read(65536)
+        except Exception:
+            pass
+        finally:
+            if stream is not None:
+                try:
+                    stream.close()
+                except Exception:
+                    pass
+
+    error_reader = threading.Thread(target=read_stderr, daemon=True)
+    error_reader.start()
+    temporary_path = local_path + ".tmp"
+    try:
+        with open(temporary_path, "wb") as f:
+            stream = channel.makefile("rb")
+            try:
+                while True:
+                    chunk = stream.read(262144)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+            finally:
+                stream.close()
+        exit_code = channel.recv_exit_status()
+    finally:
+        error_reader.join(timeout=5)
+        try:
+            channel.close()
+        except Exception:
+            pass
+    if exit_code != 0:
+        try:
+            os.remove(temporary_path)
+        except OSError:
+            pass
+        raise RuntimeError(
+            "SSH cat 下载失败: "
+            + stderr_capture.get("data", b"").decode("utf-8", "replace")
+        )
+    os.replace(temporary_path, local_path)
 
 
 def _split_dependency_list(value):

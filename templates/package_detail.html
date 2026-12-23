@@ -61,6 +61,10 @@
       <dd><pre class="code">{{ package.build_text or '（空）' }}</pre></dd>
       <dt>prevent_file</dt>
       <dd><pre class="code">{{ package.prevent_file_text or '（空）' }}</pre></dd>
+      <dt>triggers</dt>
+      <dd><pre class="code">{{ package.triggers_text or '（空）' }}</pre></dd>
+      <dt>EXCLUDE</dt>
+      <dd><pre class="code">{{ package.exclude_text or '（空）' }}</pre></dd>
       <dt>SRCDIR / DISTDIR</dt>
       <dd class="mono">{{ package.src_dir }} / {{ package.dist_dir }}</dd>
       <dt>构建者 / 许可证</dt>
@@ -72,7 +76,7 @@
     </dl>
 
     {% if hooks %}
-    <h3 style="margin-top:22px">生命周期脚本</h3>
+    <h3 style="margin-top:22px">生命周期脚本与触发器脚本</h3>
     {% for hook_name, content in hooks.items() %}
     <details>
       <summary>{{ hook_name }}</summary>

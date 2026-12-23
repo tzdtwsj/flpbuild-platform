@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+
+{% block title %}{{ package_name }} {{ package_version }} 的 JSON · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>
+      {{ package_name or '软件包' }}
+      <span class="mono" style="font-size:16px;font-weight:500">{{ package_version }}</span>
+    </h1>
+    <p class="page-sub">
+      源机器：{{ machine.name }} ·
+      架构：<code>{{ architecture or '-' }}</code> ·
+      来源：<code>Packages.xz</code>
+    </p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('machine_packages', machine_id=machine.id) }}">返回源软件包列表</a>
+  </div>
+</div>
+
+{% if error %}
+<div class="flash flash-error">
+  读取 JSON 失败：{{ error }}
+</div>
+{% else %}
+<div class="card">
+  <div class="card-header"><h2>Packages.xz 中的原始 JSON</h2></div>
+  <div class="card-body">
+    <pre class="code" style="max-height: 70vh">{{ json_text }}</pre>
+  </div>
+</div>
+{% endif %}
+{% endblock %}

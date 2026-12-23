@@ -21,7 +21,8 @@
       <input id="pkgmeta-file" type="file" accept=".py,text/plain">
       <div class="hint">
         平台只解析其中的字面量赋值，不会执行 Python 代码。支持 NAME、VERSION、ARCH、DEPEND、BREAK、
-        SOURCE、PREPARE、BUILD、DESCRIPTION、LICENSE、BUILDER、HOMEPAGE、SRCDIR、DISTDIR。
+        SOURCE、PREPARE、BUILD、DESCRIPTION、LICENSE、BUILDER、HOMEPAGE、SRCDIR、DISTDIR、
+        PREVENT_FILE、TRIGGERS、EXCLUDE，以及 8 个生命周期脚本和 TRIGGER 脚本。
         解析后会自动填入下方表单，提交前可继续修改。
       </div>
       <div id="pkgmeta-status" class="hint"></div>
@@ -126,11 +127,21 @@
           <input id="dist_dir" type="text" name="dist_dir" value="{{ values.get('dist_dir', 'dist') }}">
         </div>
       </div>
+      <div class="field">
+        <label for="exclude_text">EXCLUDE：排除打包的文件（每行一个，相对 DISTDIR）</label>
+        <textarea id="exclude_text" name="exclude_text" class="code" rows="4"
+                  placeholder="**/__pycache__&#10;*.pyc&#10;usr/share/doc">{{ values.get('exclude_text', '') }}</textarea>
+        <div class="hint">
+          匹配到的文件或目录不会进入 data.tar.*。支持具体路径和 glob：<code>*</code> 匹配单级路径中的任意字符，
+          <code>**</code> 匹配多级路径，<code>?</code> 匹配单个字符；匹配到目录时会连同其内容一起排除。
+          全局 PKGMETA 设置中的排除规则也会应用到每个包。
+        </div>
+      </div>
     </div>
   </div>
 
   <div class="card">
-    <div class="card-header"><h2>生命周期脚本与 prevent_file（可选）</h2></div>
+    <div class="card-header"><h2>生命周期脚本、触发器与 prevent_file（可选）</h2></div>
     <div class="card-body">
       <div class="field">
         <label for="prevent_file_text">prevent_file 列表（每行一个路径）</label>
@@ -140,8 +151,17 @@
           这些文件在 fmpm remove 时保留，在 fmpm purge 时删除，常用于配置文件。每行一个路径。
         </div>
       </div>
+      <div class="field">
+        <label for="triggers_text">triggers 触发器声明（每行一个）</label>
+        <textarea id="triggers_text" name="triggers_text" class="code" rows="4"
+                  placeholder="demo-updated&#10;/usr/trigger2">{{ values.get('triggers_text', '') }}</textarea>
+        <div class="hint">
+          以 <code>/</code> 开头的是文件/目录触发器（安装、升级或卸载触及该路径时自动触发），其余是手动触发器（<code>fmpm trigger-run &lt;名称&gt;</code>）。
+          这些名称会写入 package.json 的 <code>triggers</code>；实际处理逻辑写在下面的 <code>trigger</code> 脚本中，脚本会收到命中的触发器名称作为参数。
+        </div>
+      </div>
       <div class="hint" style="margin-bottom:12px">
-        下面的脚本会作为同名脚本放进 .flp 包，由 fmpm 在安装、卸载、升级时执行。留空表示不包含。
+        下面的脚本会作为同名脚本放进 .flp 包，由 fmpm 在安装、卸载、升级时执行；<code>trigger</code> 是触发器脚本，不属于生命周期钩子。留空表示不包含。
       </div>
       {% for hook_name in hook_names %}
       <details>
@@ -170,7 +190,7 @@
   const fields = [
     'name', 'version', 'arch', 'description', 'license', 'builder', 'homepage',
     'depends_json', 'breaks_json', 'sources_text', 'prepare_text', 'build_text',
-    'prevent_file_text', 'src_dir', 'dist_dir'
+    'prevent_file_text', 'triggers_text', 'exclude_text', 'src_dir', 'dist_dir'
   ];
   const hookFields = {{ hook_names|tojson }};
   for (const hookName of hookFields) fields.push('hook_' + hookName);

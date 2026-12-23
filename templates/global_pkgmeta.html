@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+
+{% block title %}全局 PKGMETA 设置 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>全局 PKGMETA 设置</h1>
+    <p class="page-sub">这里的设置会应用到平台上的所有软件包。</p>
+  </div>
+</div>
+
+<form method="post">
+  <div class="card">
+    <div class="card-header"><h2>全局阶段命令（PKGMETA）</h2></div>
+    <div class="card-body">
+      <div class="hint" style="margin-bottom:14px">
+        下面四组命令会在创建构建时分别插入到每个软件包自身的 PREPARE / BUILD 命令前后。
+        PREPARE 前 / 后属于 PREPARE 阶段（初始工作目录为临时构建根目录），BUILD 前 / 后属于 BUILD 阶段（初始工作目录为 <code>SRCDIR</code>）。
+        同一阶段共用持久 shell，因此前面的 <code>export</code>、<code>cd</code> 会影响该阶段后续命令。
+      </div>
+      {% for key, label in command_fields %}
+      <div class="field">
+        <label for="{{ key }}">插入到 {{ label }}（每行一条）</label>
+        <textarea id="{{ key }}" name="{{ key }}" class="code" rows="4"
+                  placeholder="export GLOBAL_FLAG=1">{{ global_settings.get(key, '') }}</textarea>
+      </div>
+      {% endfor %}
+      <div class="hint">
+        全局命令在创建构建时写入构建的 spec.json；修改后只影响之后新创建的构建，已有构建和重试仍使用原来的 spec。
+      </div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-header"><h2>全局 EXCLUDE（排除打包的文件）</h2></div>
+    <div class="card-body">
+      <div class="field">
+        <label for="global_exclude_text">EXCLUDE 列表（每行一个，相对 DISTDIR）</label>
+        <textarea id="global_exclude_text" name="global_exclude_text" class="code" rows="8"
+                  placeholder="**/__pycache__&#10;*.pyc&#10;usr/share/doc">{{ global_settings.get('global_exclude_text', '') }}</textarea>
+        <div class="hint">
+          这些规则会与此后创建的构建合并到每个软件包的 <code>EXCLUDE</code> 中，匹配到的文件或目录不会进入
+          <code>data.tar.*</code>。支持具体路径和 glob：<code>*</code> 匹配单级路径中的任意字符，
+          <code>**</code> 匹配多级路径，<code>?</code> 匹配单个字符；匹配到目录时会连同其内容一起排除。
+          软件包自身的 EXCLUDE 仍可在软件包表单中配置，两者取并集。
+        </div>
+      </div>
+      <div class="hint">
+        全局规则在创建构建时写入构建的 spec.json；修改后只影响之后新创建的构建，已有构建和重试仍使用原来的 spec。
+      </div>
+      <div class="actions">
+        <button class="btn btn-primary" type="submit">保存设置</button>
+      </div>
+    </div>
+  </div>
+</form>
+{% endblock %}

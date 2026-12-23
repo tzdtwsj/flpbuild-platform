@@ -1,8 +1,11 @@
 import json
 import os
+import posixpath
 import re
 import secrets
 import socket
+import tempfile
+import zlib
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -28,12 +31,15 @@ import crypto
 import db
 import pkgmeta
 import retention
+import source_ops
 import source_repo
+import source_view
 import ssh_utils
+import transfer
 
 HOOK_NAMES = [
     "pre_install", "post_install", "pre_remove", "post_remove",
-    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade",
+    "pre_purge", "post_purge", "pre_upgrade", "post_upgrade", "trigger",
 ]
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._-]*$")
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+._!-]*$")
@@ -72,6 +78,7 @@ app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 
 db.init_db()
 db.mark_interrupted_builds()
+builder_worker.dispatch_all()
 retention.start_retention_loop()
 
 
@@ -177,6 +184,8 @@ def _package_form_data():
         "prepare_text": request.form.get("prepare_text") or "",
         "build_text": request.form.get("build_text") or "",
         "prevent_file_text": request.form.get("prevent_file_text") or "",
+        "triggers_text": request.form.get("triggers_text") or "",
+        "exclude_text": request.form.get("exclude_text") or "",
         "src_dir": src_dir,
         "dist_dir": dist_dir,
         "hooks_json": json.dumps(hooks, ensure_ascii=False),
@@ -197,7 +206,8 @@ def _package_form_values(package=None):
             "name": "", "version": "", "arch": "x86_64", "description": "",
             "license": "", "builder": "", "homepage": "", "depends_json": "{}",
             "breaks_json": "{}", "sources_text": "", "prepare_text": "",
-            "build_text": "", "prevent_file_text": "", "src_dir": "src", "dist_dir": "dist",
+            "build_text": "", "prevent_file_text": "", "triggers_text": "",
+            "exclude_text": "", "src_dir": "src", "dist_dir": "dist",
         }, {}
     try:
         hooks = json.loads(package.get("hooks_json") or "{}")
@@ -222,7 +232,7 @@ def _machine_form_values(machine=None):
             "username": "root", "remote_dir": "~/flpbuild",
             "notes": "", "auth_method": "password",
             "source_name": "main", "python_min_version": "3.10",
-            "python_modules": "", "system_commands": "",
+            "python_modules": "", "system_commands": "", "transfer_mode": "auto",
         }
     values = dict(machine)
     values.update({
@@ -306,10 +316,29 @@ def _machine_form_data(existing=None):
         for command in commands:
             if not re.match(r"^[A-Za-z0-9._-]+$", command):
                 errors.append("系统命令名非法: " + command)
+        transfer_mode = (request.form.get("transfer_mode") or "auto").strip().lower()
+        if transfer_mode not in ("auto", "sftp", "cat"):
+            errors.append("文件传输方式必须是 auto、sftp 或 cat")
+            transfer_mode = "auto"
         data["source_name"] = "main"
         data["python_min_version"] = python_min_version
         data["python_modules"] = "\n".join(modules)
         data["system_commands"] = "\n".join(commands)
+        data["transfer_mode"] = transfer_mode
+        raw_limit = (request.form.get("max_concurrent_builds") or "").strip()
+        if raw_limit == "":
+            max_concurrent = 0
+        else:
+            try:
+                max_concurrent = int(raw_limit)
+            except ValueError:
+                max_concurrent = 0
+                errors.append("最大同时构建数量必须是大于等于 1 的整数，留空表示无上限")
+            else:
+                if max_concurrent < 1:
+                    errors.append("最大同时构建数量必须大于等于 1，留空表示无上限")
+                    max_concurrent = 0
+        data["max_concurrent_builds"] = max_concurrent
 
     auth_method = request.form.get("auth_method") or "password"
     if auth_method not in ("password", "key"):
@@ -385,6 +414,20 @@ def _read_log_tail(log_path, limit=30000):
         return ""
 
 
+def _build_log_file(build):
+    log_path = build.get("log_path")
+    if not log_path:
+        return None
+    try:
+        real_path = os.path.realpath(log_path)
+        base = os.path.realpath(config.LOG_DIR)
+        if os.path.commonpath([real_path, base]) != base or not os.path.isfile(real_path):
+            return None
+        return real_path
+    except OSError:
+        return None
+
+
 @app.before_request
 def require_authentication():
     if request.endpoint in ("login", "setup", "static"):
@@ -456,6 +499,23 @@ def dashboard():
     )
 
 
+@app.route("/settings/pkgmeta", methods=["GET", "POST"])
+def global_pkgmeta_settings():
+    if request.method == "POST":
+        for key, _ in db.GLOBAL_COMMAND_SETTINGS:
+            db.set_setting(key, request.form.get(key) or "")
+        db.set_setting("global_exclude_text", request.form.get("global_exclude_text") or "")
+        flash("已保存全局 PKGMETA 设置", "success")
+        return redirect(url_for("global_pkgmeta_settings"))
+    global_settings = {key: db.get_setting(key) or "" for key, _ in db.GLOBAL_COMMAND_SETTINGS}
+    global_settings["global_exclude_text"] = db.get_setting("global_exclude_text") or ""
+    return render_template(
+        "global_pkgmeta.html",
+        global_settings=global_settings,
+        command_fields=db.GLOBAL_COMMAND_SETTINGS,
+    )
+
+
 @app.route("/machines")
 def machines():
     active_kind = request.args.get("kind")
@@ -502,6 +562,8 @@ def machine_new():
         "python_min_version": "3.10",
         "python_modules": "",
         "system_commands": "",
+        "transfer_mode": "auto",
+        "max_concurrent_builds": "",
     }
     return render_template(
         "machine_form.html",
@@ -533,6 +595,8 @@ def machine_edit(machine_id):
                 default_kind=machine["kind"],
             )
         db.update_machine(machine_id, data)
+        if machine["kind"] == "build":
+            builder_worker.dispatch_machine(machine_id)
         flash("已更新机器", "success")
         return redirect(url_for("machines", kind=machine["kind"]))
     values = _machine_form_values(machine)
@@ -548,6 +612,40 @@ def machine_edit(machine_id):
     )
 
 
+def _test_build_transfer(machine):
+    """在构建机器上做一次小文件往返，验证当前传输方式。"""
+    probe_name = ".flpbuild-transfer-test-" + secrets.token_hex(4)
+    local_path = None
+    with ssh_utils.machine_client(machine) as client:
+        base_dir = ssh_utils.ensure_remote_dir(client, machine["remote_dir"])
+        probe_dir = posixpath.join(base_dir, probe_name)
+        probe_file = posixpath.join(probe_dir, "probe.bin")
+        transfer_manager = None
+        try:
+            ssh_utils.ensure_remote_dir(client, probe_dir)
+            transfer_manager = transfer.BuildTransfer(client, machine)
+            data = b"flpbuild-transfer-probe\x00\x01\x02\n"
+            transfer_manager.put_bytes(probe_file, data)
+            fd, local_path = tempfile.mkstemp(prefix="flpbuild-transfer-")
+            os.close(fd)
+            transfer_manager.get(probe_file, local_path)
+            with open(local_path, "rb") as f:
+                received = f.read()
+            if received != data:
+                raise RuntimeError("文件传输内容校验失败")
+            method = transfer_manager.used_method or "unknown"
+            return "文件传输测试通过（" + method + "）"
+        finally:
+            if transfer_manager is not None:
+                transfer_manager.close()
+            if local_path:
+                try:
+                    os.remove(local_path)
+                except OSError:
+                    pass
+            ssh_utils.remove_remote_path(client, probe_dir)
+
+
 @app.route("/machines/<int:machine_id>/test", methods=["POST"])
 def machine_test(machine_id):
     machine = db.get_machine(machine_id)
@@ -559,14 +657,20 @@ def machine_test(machine_id):
             key_text = crypto.decrypt_secret(machine.get("pgp_key_enc"))
             key_passphrase = crypto.decrypt_secret(machine.get("pgp_passphrase_enc"))
             source_repo.validate_signing_key(key_text, key_passphrase)
-            flash("SFTP 连接成功，PGP 签名密钥可用:\n" + output[:1500], "success")
+            metadata_created = source_ops.ensure_metadata(machine)
+            message = "SFTP 连接成功，PGP 签名密钥可用:\n" + output[:1500]
+            if metadata_created:
+                message += "\n已自动创建 metadata"
+            flash(message, "success")
         else:
             output = ssh_utils.test_machine(machine)
             environment_ok, environment_message = ssh_utils.check_build_environment(machine)
             if environment_ok:
+                transfer_message = _test_build_transfer(machine)
                 flash(
                     "连接成功，环境检查通过:\n"
-                    + output[:1000] + "\n" + environment_message[:1500],
+                    + output[:1000] + "\n" + environment_message[:1500]
+                    + "\n" + transfer_message,
                     "success",
                 )
             else:
@@ -577,6 +681,90 @@ def machine_test(machine_id):
     except Exception as e:
         flash("测试失败: " + str(e), "error")
     return redirect(url_for("machines", kind=machine["kind"]))
+
+
+@app.route("/machines/<int:machine_id>/packages")
+def machine_packages(machine_id):
+    machine = db.get_machine(machine_id)
+    if machine is None:
+        abort(404)
+    if machine["kind"] != "source":
+        abort(404)
+    tree = None
+    error = None
+    try:
+        tree = source_view.load_source_tree(machine)
+    except Exception as e:
+        error = str(e)
+    return render_template(
+        "source_packages.html",
+        machine=machine,
+        tree=tree,
+        error=error,
+    )
+
+
+@app.route("/machines/<int:machine_id>/packages/view")
+def machine_package_json(machine_id):
+    machine = db.get_machine(machine_id)
+    if machine is None:
+        abort(404)
+    if machine["kind"] != "source":
+        abort(404)
+    architecture = (request.args.get("architecture") or "").strip()
+    name = (request.args.get("name") or "").strip()
+    version = (request.args.get("version") or "").strip()
+    entry = None
+    error = None
+    if not ARCH_RE.match(architecture) or not NAME_RE.match(name) or not VERSION_RE.match(version):
+        error = "参数不合法"
+    else:
+        try:
+            entry = source_view.load_package_entry(machine, architecture, name, version)
+        except Exception as e:
+            error = str(e)
+    json_text = json.dumps(entry, ensure_ascii=False, indent=4) if entry is not None else ""
+    return render_template(
+        "source_package_json.html",
+        machine=machine,
+        entry=entry,
+        error=error,
+        json_text=json_text,
+        architecture=architecture,
+        package_name=name,
+        package_version=version,
+    )
+
+
+@app.route("/machines/<int:machine_id>/packages/delete", methods=["POST"])
+def machine_package_delete(machine_id):
+    machine = db.get_machine(machine_id)
+    if machine is None:
+        abort(404)
+    if machine["kind"] != "source":
+        abort(404)
+    architecture = (request.form.get("architecture") or "").strip()
+    name = (request.form.get("name") or "").strip()
+    version = (request.form.get("version") or "").strip()
+    if not ARCH_RE.match(architecture) or not NAME_RE.match(name) or not VERSION_RE.match(version):
+        flash("删除参数不合法", "error")
+        return redirect(url_for("machine_packages", machine_id=machine_id))
+    try:
+        result = source_ops.delete_package(machine, architecture, name, version)
+        flash(
+            f"已从源删除 {name} {version} ({architecture})，"
+            f"剩余 {result['remaining']} 个索引条目，metadata 已重新签名",
+            "success",
+        )
+        if result.get("architecture_removed"):
+            flash("该架构已经没有软件包，已从 metadata 移除并删除 Packages.xz", "message")
+        if result.get("file_error"):
+            flash("索引已更新，但删除 .flp 文件失败: " + result["file_error"], "error")
+        elif not result.get("file_removed"):
+            flash("索引已更新，但对应的 .flp 文件原本就不存在", "message")
+    except Exception as e:
+        flash("删除失败: " + str(e), "error")
+    return redirect(url_for("machine_packages", machine_id=machine_id))
 
 
 @app.route("/machines/<int:machine_id>/delete", methods=["POST"])
@@ -753,7 +941,10 @@ def package_build(package_id):
         "keep_remote": keep_remote,
     })
     builder_worker.start_build(build_id)
-    flash("构建任务已开始", "success")
+    if (db.get_build(build_id) or {}).get("status") == "queued":
+        flash("构建任务已排队，等待前面的构建结束后自动开始", "success")
+    else:
+        flash("构建任务已开始", "success")
     return redirect(url_for("build_detail", build_id=build_id))
 
 
@@ -784,6 +975,7 @@ def build_detail(build_id):
         source_machines=source_machines,
         uploads=uploads,
         artifact_exists=_build_artifact_exists(build),
+        log_exists=_build_log_file(build) is not None,
         log_tail=_read_log_tail(build.get("log_path")),
     )
 
@@ -800,6 +992,37 @@ def build_artifact(build_id):
         as_attachment=True,
         download_name=build["artifact_name"],
     )
+
+
+@app.route("/builds/<int:build_id>/log.gz")
+def build_log_gz(build_id):
+    build = db.get_build(build_id)
+    if build is None:
+        abort(404)
+    log_path = _build_log_file(build)
+    if log_path is None:
+        abort(404)
+
+    def generate_gzip():
+        compressor = zlib.compressobj(wbits=31)
+        with open(log_path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                compressed = compressor.compress(chunk)
+                if compressed:
+                    yield compressed
+        tail = compressor.flush()
+        if tail:
+            yield tail
+
+    response = Response(generate_gzip(), mimetype="application/gzip")
+    response.headers["Content-Disposition"] = (
+        f'attachment; filename="build_{build_id}.log.gz"'
+    )
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.route("/api/builds/<int:build_id>")
@@ -860,6 +1083,9 @@ def build_cancel(build_id):
     if build["status"] not in ("queued", "running"):
         flash("只有排队中或运行中的构建可以取消", "error")
         return redirect(url_for("build_detail", build_id=build_id))
+    if build["status"] == "queued" and db.cancel_queued_build(build_id):
+        flash("已取消排队中的构建", "success")
+        return redirect(url_for("build_detail", build_id=build_id))
     db.update_build(
         build_id,
         {"cancel_requested": 1, "progress_message": "正在取消…"},
@@ -893,7 +1119,10 @@ def build_retry(build_id):
         "retry_of": build_id,
     })
     builder_worker.start_build(new_build_id)
-    flash("已创建重试任务", "success")
+    if (db.get_build(new_build_id) or {}).get("status") == "queued":
+        flash("已创建重试任务并加入队列", "success")
+    else:
+        flash("已创建重试任务", "success")
     return redirect(url_for("build_detail", build_id=new_build_id))
 
 

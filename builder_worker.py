@@ -10,8 +10,10 @@ import traceback
 import config
 import crypto
 import db
+import source_metadata
 import source_repo
 import ssh_utils
+import transfer
 
 
 class BuildCancelled(Exception):
@@ -55,9 +57,70 @@ def _update_progress(build_id, percent, message):
     )
 
 
+_schedule_lock = threading.RLock()
+
+
 def start_build(build_id):
-    thread = threading.Thread(target=run_build, args=(build_id,), daemon=True, name=f"build-{build_id}")
-    thread.start()
+    """尝试启动构建；机器达到并发上限时构建保持 queued 等待调度。"""
+    build = db.get_build(build_id)
+    if build is None:
+        return
+    dispatch_machine(build.get("machine_id"))
+
+
+def dispatch_machine(machine_id):
+    """在机器并发上限内按创建顺序启动排队中的构建。"""
+    if machine_id is None:
+        return
+    with _schedule_lock:
+        machine = db.get_machine(machine_id)
+        if machine is None:
+            return
+        try:
+            limit = int(machine.get("max_concurrent_builds") or 0)
+        except (TypeError, ValueError):
+            limit = 0
+        running = db.count_running_builds(machine_id)
+        for queued in db.list_queued_builds(machine_id):
+            if limit and running >= limit:
+                break
+            if queued.get("cancel_requested"):
+                db.update_build(
+                    queued["id"],
+                    {
+                        "status": "cancelled",
+                        "progress_message": "已取消",
+                        "error": None,
+                        "finished_at": db.utc_now(),
+                    },
+                )
+                continue
+            if not db.claim_queued_build(queued["id"]):
+                continue
+            running += 1
+            thread = threading.Thread(
+                target=_run_build_worker,
+                args=(queued["id"],),
+                daemon=True,
+                name=f"build-{queued['id']}",
+            )
+            thread.start()
+
+
+def dispatch_all():
+    """平台启动后恢复所有机器上仍在排队的构建。"""
+    for row in db.list_machines_with_queued_builds():
+        dispatch_machine(row["machine_id"])
+
+
+def _run_build_worker(build_id):
+    build = db.get_build(build_id)
+    machine_id = build.get("machine_id") if build else None
+    try:
+        run_build(build_id)
+    finally:
+        if machine_id is not None:
+            dispatch_machine(machine_id)
 
 
 def run_build(build_id):
@@ -90,7 +153,7 @@ def run_build(build_id):
         },
     )
     client = None
-    sftp = None
+    transfer_manager = None
     remote_dir = None
     try:
         if machine is None:
@@ -109,7 +172,6 @@ def run_build(build_id):
         _update_progress(build_id, 6, "构建环境检查通过")
         _check_cancel(build_id)
 
-        sftp = client.open_sftp()
         base_dir = ssh_utils.ensure_remote_dir(client, machine["remote_dir"])
         remote_dir = posixpath.join(base_dir, _safe_temp_name(build["package_name"]))
         exit_code, output = ssh_utils.run_command(
@@ -119,10 +181,11 @@ def run_build(build_id):
             raise RuntimeError("无法创建远程临时目录: " + output.strip())
         db.update_build(build_id, {"remote_workdir": remote_dir})
 
+        transfer_manager = transfer.BuildTransfer(client, machine)
         spec_path = posixpath.join(remote_dir, "spec.json")
         builder_path = posixpath.join(remote_dir, "pkgbuilder.py")
-        ssh_utils.sftp_write_text(sftp, spec_path, build["spec_json"])
-        ssh_utils.sftp_upload(sftp, config.PKGBUILDER_PATH, builder_path)
+        transfer_manager.put_bytes(spec_path, build["spec_json"].encode("utf-8"))
+        transfer_manager.put(config.PKGBUILDER_PATH, builder_path)
         _update_progress(build_id, 8, "pkgbuilder 与构建参数已上传")
         _check_cancel(build_id)
 
@@ -163,7 +226,7 @@ def run_build(build_id):
         os.makedirs(local_artifact_dir, exist_ok=True)
         local_artifact = os.path.join(local_artifact_dir, artifact_name)
         _update_progress(build_id, 99, "正在拉取软件包")
-        sftp.get(remote_artifact, local_artifact)
+        transfer_manager.get(remote_artifact, local_artifact)
         size = os.path.getsize(local_artifact)
         digest = hashlib.sha256()
         with open(local_artifact, "rb") as f:
@@ -215,8 +278,8 @@ def run_build(build_id):
         )
     finally:
         try:
-            if sftp is not None:
-                sftp.close()
+            if transfer_manager is not None:
+                transfer_manager.close()
         except Exception:
             pass
         try:
@@ -251,11 +314,10 @@ def _write_cancel_marker(build_id):
     machine = db.get_machine(build.get("machine_id"))
     if machine is None:
         return
+    cancel_path = posixpath.join(build["remote_workdir"], "CANCEL")
     try:
-        with ssh_utils.sftp_client(machine) as sftp:
-            ssh_utils.sftp_write_text(
-                sftp, posixpath.join(build["remote_workdir"], "CANCEL"), ""
-            )
+        with ssh_utils.machine_client(machine) as client:
+            ssh_utils.run_command(client, ": > " + shlex.quote(cancel_path))
     except Exception:
         # 工作目录可能还没创建或机器已离线；构建线程仍会检查数据库中的取消标记。
         pass
@@ -269,17 +331,6 @@ def start_source_upload(upload_id):
         name=f"upload-{upload_id}",
     )
     thread.start()
-
-
-def _sftp_replace(sftp, source, destination):
-    try:
-        sftp.posix_rename(source, destination)
-    except (AttributeError, IOError, OSError):
-        try:
-            sftp.remove(destination)
-        except IOError:
-            pass
-        sftp.rename(source, destination)
 
 
 def run_source_upload(upload_id):
@@ -302,7 +353,7 @@ def run_source_upload(upload_id):
         key_text = crypto.decrypt_secret(machine.get("pgp_key_enc"))
         key_passphrase = crypto.decrypt_secret(machine.get("pgp_passphrase_enc"))
         if not key_text:
-            raise RuntimeError("源机器没有配置 PGP 私钥，无法签名 Packages.xz")
+            raise RuntimeError("源机器没有配置 PGP 私钥，无法签名 metadata")
         db.update_source_upload(
             upload_id,
             {"status": "running", "message": "连接源机器 (SFTP)"},
@@ -314,6 +365,7 @@ def run_source_upload(upload_id):
             package_dir = ssh_utils.sftp_ensure_dir(
                 sftp, posixpath.join(root, "packages", source_name, build["package_arch"])
             )
+            metadata, _ = source_metadata.load_or_build_metadata(sftp, root, source_name)
             remote_artifact = posixpath.join(package_dir, build["artifact_name"])
             sftp.put(artifact_path, remote_artifact)
             log_parts.append("已通过 SFTP 上传: " + remote_artifact)
@@ -323,7 +375,6 @@ def run_source_upload(upload_id):
             )
 
             index_path = posixpath.join(package_dir, "Packages.xz")
-            signature_path = index_path + ".sig"
             existing_raw = ssh_utils.sftp_read_bytes(sftp, index_path)
             try:
                 index = source_repo.decode_index(existing_raw)
@@ -332,22 +383,30 @@ def run_source_upload(upload_id):
             entry = source_repo.build_index_entry(build, spec, artifact_path)
             index = source_repo.update_index(index, entry)
             compressed = source_repo.encode_index(index)
-            signature = source_repo.sign_bytes(key_text, key_passphrase, compressed)
 
             index_tmp = index_path + ".tmp"
-            signature_tmp = signature_path + ".tmp"
             ssh_utils.sftp_write_bytes(sftp, index_tmp, compressed)
-            ssh_utils.sftp_write_text(sftp, signature_tmp, signature)
-            _sftp_replace(sftp, index_tmp, index_path)
-            _sftp_replace(sftp, signature_tmp, signature_path)
+            ssh_utils.sftp_replace(sftp, index_tmp, index_path)
+
+            metadata["repos"].setdefault(source_name, [])
+            metadata["repos"][source_name] = sorted(
+                set(str(item) for item in metadata["repos"][source_name])
+                | {build["package_arch"]}
+            )
+            metadata["sha256s"][source_metadata.index_rel_path(source_name, build["package_arch"])] = (
+                hashlib.sha256(compressed).hexdigest()
+            )
+            source_metadata.write_metadata(sftp, root, metadata, key_text, key_passphrase)
+            if ssh_utils.sftp_remove_if_exists(sftp, index_path + ".sig"):
+                log_parts.append("已移除旧的 Packages.xz.sig")
             log_parts.append("已更新索引: " + index_path + f"（共 {len(index)} 个条目）")
-            log_parts.append("已更新签名: " + signature_path)
+            log_parts.append("已更新 metadata 并重新签名")
 
         db.update_source_upload(
             upload_id,
             {
                 "status": "success",
-                "message": "上传成功并更新 Packages.xz 签名",
+                "message": "上传成功，已更新 Packages.xz 和 metadata 签名",
                 "remote_path": remote_artifact,
                 "log": "\n".join(log_parts),
                 "finished_at": db.utc_now(),

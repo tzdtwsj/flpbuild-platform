@@ -1,0 +1,151 @@
+{% extends "base.html" %}
+
+{% block title %}{{ machine.name }} 的源软件包 · FLP 构建平台{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>源软件包 <span class="mono" style="font-size:16px;font-weight:500">{{ machine.name }}</span></h1>
+    <p class="page-sub">
+      源名称：<code>{{ machine.source_name or 'main' }}</code> ·
+      根目录：<code>{{ machine.remote_dir }}</code>
+    </p>
+  </div>
+  <div class="toolbar">
+    <a class="btn" href="{{ url_for('machines', kind='source') }}">返回源机器列表</a>
+    <a class="btn" href="{{ url_for('machine_packages', machine_id=machine.id) }}">刷新</a>
+  </div>
+</div>
+
+<div class="hint" style="margin-bottom:16px">
+  要新增或修改源上的软件包，请从构建详情页上传新的 <code>.flp</code>；上传会合并
+  <code>Packages.xz</code> 并更新 <code>metadata</code> 签名。下面的删除操作也会更新索引和 metadata 并重新签名。
+</div>
+
+{% if error %}
+<div class="flash flash-error">
+  读取源失败：{{ error }}
+</div>
+{% elif tree %}
+<div class="card">
+  <div class="card-header"><h2>索引概览</h2></div>
+  <div class="card-body">
+    <dl class="kv">
+      <dt>源根目录</dt>
+      <dd class="mono">{{ tree.source_root }}</dd>
+      <dt>源包目录</dt>
+      <dd class="mono">{{ tree.package_root }}</dd>
+      <dt>架构数量</dt>
+      <dd>{{ tree.architectures|length }}</dd>
+      <dt>metadata</dt>
+      <dd>
+        {% if tree.metadata_present %}
+          存在
+          {% if tree.metadata_error %}<span class="badge badge-failed">解析失败</span>{% endif %}
+        {% else %}
+          <span class="badge badge-failed">缺失</span>
+          <span class="meta-line">（测试源连接或上传软件包时会自动创建）</span>
+        {% endif %}
+      </dd>
+    </dl>
+  </div>
+</div>
+
+{% if tree.architectures %}
+  {% for arch in tree.architectures %}
+  <div class="card">
+    <div class="card-header">
+      <h2>
+        {{ arch.architecture }}
+        <span class="badge">{{ arch.package_count }} 个包</span>
+        {% if arch.index_present %}
+          <span class="badge badge-success">Packages.xz</span>
+        {% else %}
+          <span class="badge badge-failed">没有 Packages.xz</span>
+        {% endif %}
+        {% if arch.sha256_ok %}
+          <span class="badge badge-success">SHA-256 匹配</span>
+        {% elif arch.metadata_sha256 %}
+          <span class="badge badge-failed">SHA-256 不匹配</span>
+        {% elif tree.metadata_present %}
+          <span class="badge">metadata 无记录</span>
+        {% endif %}
+      </h2>
+      <span class="meta-line mono">{{ arch.path }}</span>
+    </div>
+    <div class="card-body flush table-wrap">
+      {% if arch.index_error %}
+      <div class="flash flash-error" style="margin:14px">索引解析失败：{{ arch.index_error }}</div>
+      {% elif arch.packages %}
+      <table>
+        <thead>
+          <tr>
+            <th>名称</th>
+            <th>版本</th>
+            <th>架构</th>
+            <th>大小</th>
+            <th>SHA-256</th>
+            <th>文件</th>
+            <th>描述</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for package in arch.packages %}
+          <tr>
+            <td>
+              <a href="{{ url_for('machine_package_json', machine_id=machine.id, architecture=arch.architecture, name=package.get('name', ''), version=package.get('version', '')) }}">
+                <strong>{{ package.get('name', '-') }}</strong>
+              </a>
+            </td>
+            <td class="mono">{{ package.get('version', '-') }}</td>
+            <td class="mono">{{ package.get('architecture', arch.architecture) }}</td>
+            <td>{{ package.get('size')|filesize }}</td>
+            <td class="mono">
+              {% set sha256 = package.get('hash', {}).get('sha256', '') %}
+              {{ sha256[:16] if sha256 else '-' }}
+            </td>
+            <td>
+              {% if package._file_present %}
+                <span class="badge badge-success">存在</span>
+              {% else %}
+                <span class="badge badge-failed">缺失</span>
+              {% endif %}
+              <div class="meta-line mono">{{ package._file_name }}</div>
+            </td>
+            <td>{{ package.get('description', '') or '-' }}</td>
+            <td>
+              <form class="inline-form" method="post"
+                    action="{{ url_for('machine_package_delete', machine_id=machine.id) }}"
+                    onsubmit="return confirm('确定从源删除 {{ package.get('name', '') }} {{ package.get('version', '') }} ({{ arch.architecture }}) 吗？删除后会重新签名 metadata。');">
+                <input type="hidden" name="architecture" value="{{ arch.architecture }}">
+                <input type="hidden" name="name" value="{{ package.get('name', '') }}">
+                <input type="hidden" name="version" value="{{ package.get('version', '') }}">
+                <button class="btn btn-sm btn-danger" type="submit">删除</button>
+              </form>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% else %}
+      <div class="empty">这个架构的索引里还没有软件包。</div>
+      {% endif %}
+
+      {% if arch.orphan_files %}
+      <div class="flash flash-message" style="margin:14px">
+        索引外文件（.flp）：<span class="mono">{{ arch.orphan_files|join(', ') }}</span>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+{% else %}
+<div class="card">
+  <div class="card-body empty">
+    该源下没有找到 <code>packages/{{ machine.source_name or 'main' }}/&lt;架构&gt;</code> 目录或架构索引。
+  </div>
+</div>
+{% endif %}
+{% endif %}
+{% endblock %}
